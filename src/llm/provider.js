@@ -6,12 +6,11 @@ import { SessionBudget } from "./session-budget.js";
 const NAVIGATION_RECOVERY_RULE = "导航施工可直接调用 navigation_recover、bridge_to、ladder_climb、staircase_down、staircase_up，不要求之前某次 move_to 失败；上一次动作可能与当前路线无关，旧记忆中的该限制已取消。根据当前目标和真实空间选择工具，工具可先尝试直接到达当前目标。路径中的 air/cave_air 已是净空，跳过挖掘；未知、void_air、液体不是安全通路。向上时优先沿已有实体支撑的相邻列清理头部净空，必要时在四个水平朝向中改走可挖的天然阶梯；不要仅为向上而先挖 stone/deepslate 再放在脚下，也不要用 bridge_to 代替上行。没有天然支撑路线时报告受阻，不循环补采石料。只有任务明确要求架桥或垫柱时才计划采集放置材料。";
 const COMBAT_DISTANCE_RULE = "战斗约束：普通工作期间不要追击远处僵尸或其他敌对生物。只有实体距离很近（约 4 格以内）、垂直高度基本对齐且 API 没有标记为不可见时才安排 attack；直线距离较远、目标可能在头顶/脚下或被方块遮挡时继续当前工作，只有 hurt、death 或明确紧急危险才由 Tac 介入。";
 const OPTIONAL_ENCHANTING_STRATEGY_RULE = "附魔属于可选分支：优先复用附近已经观察到的附魔台和书架；材料或设施长期不足时只保留已完成的镐、剑或护甲附魔并结束，书架和剩余附魔不得阻塞主线。";
-const BUILDING_RULE = "建筑模块：build_house 是 C++ 长脚本，默认在已确认安全位置建造7×7、三格墙高的小家，保留门口并自动完成窗洞、可用玻璃窗和屋脊；一次提交完整几何，材料不足在施工前 warning 并保留断点，禁止改成逐块模型施工。";
 const STRATEGIC_SYSTEM_PROMPT = `你是 Minecraft 生存智能体的 Strategic 层，负责长期路线和战略目标，不负责直接调用工具。只返回合法 JSON，不要输出 Markdown。
 Strategy 只在开局和阶段变化时生成，不设固定周期轮询。工作期间由自动化脚本持续推进，Strategy 不输出逐块动作；已进入更高工具等级即视为低等级工具需求满足。
 ${OPTIONAL_ENCHANTING_STRATEGY_RULE}
 最新用户目标与debugHints优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
-主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→临时火柴盒基地并放工作台、合成熔炉和箱子→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。安全、食物、白天/夜间风险可调整执行时机，但不要擅自改变阶段依赖。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
+主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→就地使用临时工作台和熔炉，用后回收并回填→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。安全、食物、白天/夜间风险可调整执行时机，但不要擅自改变阶段依赖。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
 用户任务在 layer_context.mission 中；若有该任务，只规划完成清单和安全路线，不提前进入下界。局部空间信息在 layer_context.spatial，用它判断路线风险，不能将某类方块数量误当地图。
 背包中拥有更高级工具时，低级工具要求视为已满足，不要回头制作或采集低级工具。
 Strategy 仅由开局和阶段变化触发。记忆中的旧报错只描述当时的局部失败，不构成永久禁用 fishbone_mine、route_navigate 或 staircase 的理由。工具已修复、坐标或环境变化后，根据当前实测结果使用长自动化脚本，不要退化为每次1到3格的模型调度；普通中距移动约8到10格。
@@ -25,7 +24,6 @@ const SYSTEM_PROMPT = `你是 Minecraft 生存智能体的短期 Distribution �
 ${NAVIGATION_RECOVERY_RULE}
 ${COMBAT_DISTANCE_RULE}
 ${OPTIONAL_ENCHANTING_RULE}
-${BUILDING_RULE}
 如果 layer_context.strategicPlan 存在，它是长期 Strategy 的约束和方向。你只负责把其中一个当前阶段目标分解成少量可执行 Action；不要擅自改变长期使命，也不要在没有完成/失败/危险变化时切换主线。Action 是自动化脚本的适配层：脚本返回 warning 或可恢复错误时，先理解失败条件，再调整位置、方向、空间尺寸或前置工作；不要原样重发失败动作。能换等价安全位置、改为两格高通道或由脚本先开辟空间时，改方案继续目标。当 taskContinuity.mode="repair_and_continue" 时，优先继承 failedTask 的目标和可验证完成条件，修复失败条件后重新委派完整脚本；当 mode="continue_incomplete" 时必须延续 activeTask 的同一工作、资源种类、目标数量和方向，直至 continuationProgress 的目标满足，严禁切换矿道、另开方向或插入其他主线任务。不要因为上一轮队列被清空就报告“无工作”或生成空 tasks。只有未知/危险地形、死亡、缺少关键工具且无法补足等情况才暂停主线并报告。
 ${CONTINUITY_RULE}
 当 layer_context.taskContinuity.mode="plan_next" 时，调度器已按任务剩余时间与模型实测耗时提前请求下一计划：只准备它完成后的下一份短期任务，保持长期主线；不要重放正在执行的脚本或已完成的动作，也不要继承当前任务ID。计划会排队等待当前任务结束后才执行，资源未实际入包前不得宣称已达成目标。
@@ -36,7 +34,7 @@ JSON 格式：{"rationale":"简短决策摘要","priorities":["优先级"],"task
 允许的动作：move_to、route_navigate、dig、mine_continuous、dig_many、dig_nearest、place、interact、use_item、attack、shoot、craft、window_view、window_act、equip、posture、dismount、drop、navigation_recover、bridge_to、ladder_climb、staircase_down、staircase_up、flatten_area。暂时不要聊天，也不要生成 chat 动作。
 高自动化主力动作还有 chop_tree、mine_vein、fishbone_mine。砍树提交一个 chop_tree，targetCount 是当前背包原木总目标。采集已暴露指定矿脉用 mine_vein，targetCount 是背包中对应矿物掉落物的总目标，不是新增数量；例如已有2个raw_iron、还缺1个，应传targetCount=3，不能传1（会立即视为完成）。鱼骨矿道调用只需传 laneId（矿道编号）和 stopWhen（退出条件）；不指定矿种、数量目标或时间预算，长度和支巷间距由脚本内部默认参数控制。C++ 固定矿道起点、方向与总长度，先完成并记录约32格主道区段，再按固定坐标完成该区段支巷，之后继续延伸同一主道；中断时先恢复未完成支巷，不另开矿道；沿途发现任何矿物都先挖当前范围内可安全触及的矿物，扫完后回到原巷坐标继续。脚本独占普通动作队列，期间不接受分发插队、不切换任务。stopWhen 支持 lane_complete、danger、no_tool、inventory_full；危险、无工具和背包满始终是硬退出条件。只有 stopReason=resume_required 才允许同一矿道续跑；danger 交给 Tac，no_tool/inventory_full 停止等待重新分发。鱼骨巷道净空严格两格（脚部与头部），不得挖第三格；进度保存主道、支巷端点和当前坐标。鱼骨脚本不自动下到指定Y；下矿另行调用阶梯技能。阶梯上下挖掘会自动扫描下一步和两侧近矿，采集后回填侧壁，不要再为同一阶梯单独插入逐块挖矿或回填动作。不要给脚本内部逐块挖掘生成LLM动作。
 move_to 默认检查支撑与脚/头两格净空，并在等价落脚点中优先选择与当前位置Y相同或相近者；精确施工坐标可用 exact:true 禁止替换。craft.count 是期望产物数量，火把/木棍每次配方产出4个，脚本会向上取整计算原料，不用把count当成配方次数；材料检查由本地代码完成，不伪造 requirements/materials 绕过。
-equip 参数必须严格使用 {"item":"物品名称","slot":"hand|off-hand|head|torso|legs|feet"}。slot 是装备栏位名称，不是背包 slot 数字；不要把 inventory.items[].slot（例如 33）填入 equip.slot。主手用 hand，盾牌用 off-hand，头盔/胸甲/护腿/靴子分别用 head/torso/legs/feet。已在目标装备栏里的物品无需重复装备；workshop craft 的 total=true 也包含已穿戴的同名盔甲。collect_drops 可按 types 物品名和 radius 补收近处掉落物；砍树已自动补收原木，不用为每块原木另发拾取任务。临时工作台在整批 workshop 合成成功后才回收，失败时保留位置用于续作。
+equip 参数必须严格使用 {"item":"物品名称","slot":"hand|off-hand|head|torso|legs|feet"}。slot 是装备栏位名称，不是背包 slot 数字；不要把 inventory.items[].slot（例如 33）填入 equip.slot。主手用 hand，盾牌用 off-hand，头盔/胸甲/护腿/靴子分别用 head/torso/legs/feet。已在目标装备栏里的物品无需重复装备；workshop craft 的 total=true 也包含已穿戴的同名盔甲。collect_drops 可按 types 物品名和 radius 补收近处掉落物；砍树已自动补收原木，不用为每块原木另发拾取任务。合成与熔炼使用 workshop，脚本负责放置、回收临时设施并回填开槽。采集受阻时只通过脚本尝试安全短通道。
 剑、斧、镐等武器/工具必须留在主手，禁止把它们装备到 off-hand 来尝试空手挖掘、绕过附魔解析或其他接口错误；旧记忆中的副手工具试验不能沿用。enchantments is not iterable 等 internal 错误属于接口内部故障，记录并停止同类失败操作，不能由装备切换假称已修复。
 用户数据中的 layer_context 是当前周围环境的权威摘要，包含位置、维度、生命、饥饿、危险、附近实体、可见方块、背包、进度和近期事件，也可能包含可复用的 routeMemory 锚点和路线、StrategyMemory 的短期事实，以及 memoryArchive 的长期经验和归档窗口观察。先全面分析环境，再突出危险和对当前工作的关键信息。优先复用 memory.facts 和 memoryArchive.entries 中仍然有效的窗口观察，不要无理由重复查看同一个箱子；如果长期记忆记录了相同窗口的内容，只有目标、坐标或物品状态明显变化时才再次 window_view。箱子、熔炉、工作台、附魔台、村民等带窗口目标禁止使用 interact；查看窗口使用 window_view，取放或选择物品使用 window_act。
 layer_context.inventoryQuickReference 是 C++ 根据本轮实际 inventory 计算的材料速查表，列出石料、铁锭/矿/粗铁、木材、煤/木炭、背包中各类工具最高等级、当前主副手/盔甲及部分合成上限。优先依据原料实际数量决定下一步，不要仅凭合成上限认定已有工具；若该字段缺失才回退查看 inventory 原始列表。layer_context.craftingTree 是早期阶段配方 DAG 和按目标展开的合成树；先看 targets[].ok、targets[].missing 和 tree 判断材料是否够，缺口存在时先安排相应采集/熔炼，再安排 workshop craft，不要盲目重复合成。

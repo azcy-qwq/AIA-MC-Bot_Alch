@@ -468,7 +468,87 @@ void Engine::restoreMiningPosition(P work){
   if(point(status()["pos"])!=work)navigate(work,false);
   safeStand(work);
 }
-void Engine::approach(P p,bool localOnly,bool surfaceOnly){
+// Recover a nearby blocked resource route with a short, same-level passage.
+// Inspect the entire passage before changing terrain, then verify each step.
+bool Engine::openResourceAccess(P target,bool surfaceOnly){
+  requireSafeResourcePosition();
+  const P origin=point(status(false)["pos"]);
+  if(!stand(origin)||std::abs(target[1]-origin[1])>2)return false;
+  struct Step { P feet; bool needsFloor; };
+  std::vector<Step> route;
+  double best=distance(origin,target);
+  const auto carried=inventory();
+  std::string material;
+  for(const auto* item:{"cobblestone","cobbled_deepslate","dirt","netherrack"}){
+    if(count(carried,item)>0){material=item;break;}
+  }
+  const int available=material.empty()?0:count(carried,material);
+  auto wet=[](const J& cell){
+    const auto properties=cell.value("properties",J::object());
+    const auto waterlogged=properties.value("waterlogged",J(false));
+    return liquid(cell)||waterlogged==true||waterlogged=="true";
+  };
+  auto canCut=[&](P pos,const J& cell){
+    if(wet(cell))return false;
+    if(passable(cell))return true;
+    if(surfaceOnly||!terrain(cell)||important(cell)||falling(cell)||
+       ends(name(cell),"_ore")||!cell.value("diggable",true))return false;
+    std::vector<P> boundary{add(pos,{0,1,0})};
+    for(P side:dirs)boundary.push_back(add(pos,side));
+    observe(boundary,true);
+    for(P neighbor:boundary){
+      auto blockAtBoundary=block(neighbor);
+      if(name(blockAtBoundary).empty()||name(blockAtBoundary)=="void_air"||
+         wet(blockAtBoundary)||falling(blockAtBoundary))return false;
+    }
+    return true;
+  };
+  for(P direction:dirs){
+    std::vector<Step> candidate;
+    int supportsNeeded=0;
+    for(int length=1;length<=4;length++){
+      const P feet=add(origin,{direction[0]*length,0,direction[2]*length});
+      const P head=add(feet,{0,1,0}),floor=add(feet,{0,-1,0}),below=add(floor,{0,-1,0});
+      observe({feet,head,floor,below});
+      if(feet==target||head==target||floor==target||protectedAt(feet)||protectedAt(head)||
+         protectedAt(floor)||trialChamberMarker(feet)||!canCut(feet,block(feet))||
+         !canCut(head,block(head))||(surfaceOnly&&!treeSurfaceColumn(feet,2)))break;
+      if(wet(block(floor)))break;
+      const bool needsFloor=!support(block(floor));
+      if(needsFloor&&(!air(block(floor))||!support(block(below))||++supportsNeeded>available))break;
+      candidate.push_back({feet,needsFloor});
+      const double remaining=distance(feet,target);
+      if(remaining<=2.8&&remaining<best){route=candidate;best=remaining;break;}
+    }
+  }
+  if(route.empty())return false;
+  progress("resource_access",{{"target",jp(target)},{"from",jp(origin)},{"steps",route.size()}});
+  for(const Step& step:route){
+    requireSafeResourcePosition();
+    const P head=add(step.feet,{0,1,0}),floor=add(step.feet,{0,-1,0});
+    observe({step.feet,head,floor,add(floor,{0,-1,0})},true);
+    if(trialChamberMarker(step.feet))
+      throw Failure("unsafe_navigation","资源通道附近出现试炼结构",{{"pos",jp(step.feet)}});
+    if(wet(block(floor))||!canCut(step.feet,block(step.feet))||!canCut(head,block(head)))
+      throw Failure("unsafe_navigation","资源通道净空发生变化",{{"pos",jp(step.feet)}});
+    if(!support(block(floor))){
+      if(!step.needsFloor||!air(block(floor))||!support(block(add(floor,{0,-1,0}))))
+        throw Failure("unsafe_navigation","资源通道支撑发生变化",{{"pos",jp(floor)}});
+      place(floor,material);
+    }
+    for(P cell:{head,step.feet}){
+      const auto obstacle=block(cell,true);
+      if(passable(obstacle))continue;
+      if(!canCut(cell,obstacle))throw Failure("unsafe_navigation","资源通道净空发生变化",{{"pos",jp(cell)}});
+      tool(false,name(obstacle));
+      dig(cell,false,false,false);
+    }
+    rawMove(step.feet);
+  }
+  return true;
+}
+
+void Engine::approach(P p,bool localOnly,bool surfaceOnly,bool resourceAccess){
   auto s=status();P feet=point(s["pos"]);if(distance(feet,p)<=2.8)return;
   std::vector<int> heights={p[1],p[1]+1,p[1]-1};
   if(surfaceOnly)for(int offset:{0,1,-1,2,-2})heights.push_back(feet[1]+offset);
@@ -488,7 +568,8 @@ void Engine::approach(P p,bool localOnly,bool surfaceOnly){
   }
   J failures=J::array();
   for(P q:candidates){
-    if(localOnly&&(distance(q,feet)>8.5||failures.size()>=3))continue;
+    if(localOnly&&distance(q,feet)>8.5)continue;
+    if((localOnly||resourceAccess)&&failures.size()>=3)break;
     if(!stand(q)||(surfaceOnly&&!treeSurfaceColumn(q,2)))continue;
     try{if(localOnly)rawMove(q);else navigate(q,false);return;}
     catch(const Failure&e){
@@ -498,6 +579,7 @@ void Engine::approach(P p,bool localOnly,bool surfaceOnly){
       if(localOnly)feet=point(status()["pos"]);
     }
   }
+  if(resourceAccess&&openResourceAccess(p,surfaceOnly))return;
   throw Failure("unreachable","目标旁没有可达交互位置；已尝试同层优先的替代落点",{{"target",jp(p)},{"attempts",failures}});
 }
 bool Engine::exploreResourceGround(P origin,std::set<P>& visited,bool surfaceOnly){

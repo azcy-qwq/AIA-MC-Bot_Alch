@@ -9,8 +9,8 @@ const quantile = (values, p) => {
   const i = (sorted.length - 1) * p, lo = Math.floor(i);
   return sorted[lo] + (sorted[Math.ceil(i)] - sorted[lo]) * (i - lo);
 };
-const COST_MS = { chop_tree: 2500, mine_vein: 3500, fishbone_mine: 6000, staircase_up: 9000, staircase_down: 7500, move_to: 700, route_navigate: 700, navigation_recover: 700, bridge_to: 3000, pillar: 2500, build_workarea: 6000, build_base: 9000, craft: 4000, workshop: 5000, equip: 500, mark_anchor: 80, inspect_state: 80 };
-const EXCAVATION = new Set(["chop_tree", "mine_vein", "fishbone_mine", "staircase_up", "staircase_down", "build_workarea", "build_base"]);
+const COST_MS = { chop_tree: 2500, mine_vein: 3500, fishbone_mine: 6000, staircase_up: 9000, staircase_down: 7500, move_to: 700, route_navigate: 700, navigation_recover: 700, bridge_to: 3000, pillar: 2500, craft: 4000, workshop: 5000, equip: 500, mark_anchor: 80, inspect_state: 80 };
+const EXCAVATION = new Set(["chop_tree", "mine_vein", "fishbone_mine", "staircase_up", "staircase_down"]);
 const distance = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === 3 && b.length === 3 ? Math.hypot(...a.map((n, i) => n - b[i])) : null;
 
 export function timingProfile(action, snapshot = {}) {
@@ -43,8 +43,6 @@ export function plannedWork(action, snapshot = {}, nativeState = {}) {
   }
   if (/^staircase_/.test(type)) return p.steps ?? 8;
   if (type === "pillar") return p.height ?? 1;
-  if (type === "build_workarea") return 25;
-  if (type === "build_base") { const width = Number(p.width) || 5, depth = Number(p.depth) || 5, height = Number(p.wallHeight) || 3; return width * depth + (2 * (width + depth) - 4) * height + width * depth; }
   if (["move_to", "route_navigate", "bridge_to", "navigation_recover"].includes(type)) {
     const target = p.target || p.pos || nativeState.anchors?.[p.to]?.pos;
     return distance(snapshot.status?.pos, target);

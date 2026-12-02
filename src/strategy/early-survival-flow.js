@@ -4,13 +4,13 @@ export const EARLY_SURVIVAL_FLOW = [
   { id: "stone-tools", title: "石制工具", target: "挖 6 个石头，制作石斧和石镐" },
   { id: "supplies", title: "原木与食物", target: "背包达到 32 个原木；用石斧取得 4 块肉，羊毛尽量收集" },
   { id: "descent", title: "斜向下矿道", target: "安全斜向下挖掘，进入地下" },
-  { id: "underground-base", title: "临时地下基地", target: "开凿 5×5、两格高空间，补齐地板，放工作台、熔炉和箱子" },
+  { id: "underground-base", title: "地下工具补给", target: "准备熔炉。就地合成、熔炼，用完回收工作站并回填" },
   { id: "coal-level", title: "Y=40 煤层", target: "在 Y=40 附近水平鱼骨，按燃料需求采煤" },
   { id: "iron-level", title: "Y=10 铁层", target: "在 Y=10 附近水平鱼骨采铁" },
   { id: "iron-kit", title: "铁制装备", target: "先铁镐、盾牌，再铁剑和其他铁甲" },
   { id: "deep-descent", title: "Y=-55 深层矿道", target: "下降至 Y=-55，避水和岩浆，遇可达矿洞先探索再续原矿道" },
   { id: "diamond-resources", title: "钻石、金与青金石", target: "采矿基础需求31钻，扣除已制护甲、镐、剑、附魔台；顺采金和青金石" },
-  { id: "expanded-base", title: "扩建与钻石装备", target: "扩建地下据点，铁桶、钻石工具与全甲；尽量弓弩并尝试有水有光的农田、甘蔗" },
+  { id: "expanded-base", title: "钻石装备与补给", target: "铁桶、钻石工具与全甲；尽量弓弩并尝试有水有光的农田、甘蔗" },
   { id: "obsidian-enchanting", title: "附魔台与地狱门", target: "获取黑曜石，建附魔台和门；本轮不进入下界" },
   { id: "enchanting", title: "装备附魔（路线可选）", target: "钻石镐→武器；当前附魔专项继续完成四件钻甲", optional: true }
 ];
@@ -54,7 +54,7 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
   const sword = hasTier("sword", "iron");
   const armor = ["helmet", "chestplate", "leggings", "boots"].filter(kind => hasTier(kind, "iron")).length;
   const underground = Number.isFinite(y) && y < 60;
-  const hasBase = (nativeState?.workareas || []).some(area => area.dimension === (environment.status?.dimension || "overworld"));
+  const workshopReady = count("furnace") > 0 || ironPick || count("iron_ingot") > 0;
   const coal = count("coal") + count("charcoal");
   const iron = count("iron_ingot") + count("raw_iron") + count("iron_ore") + count("deepslate_iron_ore");
   const ownedDiamond = kind => hasTier(kind, "diamond");
@@ -73,13 +73,13 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
     stonePick && stoneAxe,
     logs >= 32 && meat >= 4,
     underground,
-    hasBase,
+    workshopReady,
     (coal > 0 && Number.isFinite(y) && y <= 42) || (Number.isFinite(y) && y < 25),
     (iron > 0 && Number.isFinite(y) && y <= 15) || ironPick,
     ironPick && shield && sword && armor >= 2,
     reachedDeep,
     diamondsMissing === 0,
-    hasBase && bucket && diamondKit,
+    bucket && diamondKit,
     tableBuilt && portalBuilt,
     enchanted("pickaxe") && enchanted("sword")
   ];
@@ -88,7 +88,7 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
   if (underground) done[4] = true;
   // Advanced equipment is evidence of earlier tool stages even after coal
   // has been spent or the bot has returned to the surface for supplies.
-  if (ownedDiamond("pickaxe") && armor >= 2) for (let index = 0; index <= 8; index++) if (index !== 5 || hasBase) done[index] = true;
+  if (ownedDiamond("pickaxe") && armor >= 2) for (let index = 0; index <= 8; index++) done[index] = true;
   // Progress is monotonic while the character is alive. Items may be placed
   // in a base chest or replaced by a higher tier, so the current snapshot is
   // not allowed to erase an already verified phase. Runtime clears this
@@ -105,7 +105,7 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
     /石头|石斧|石镐|stone/.test(taskText) && !stonePick,
     /肉|羊毛|原木|食物/.test(taskText) && !underground,
     /下矿|斜向下|staircase_down|descend/.test(taskText) && !underground,
-    /据点|基地|工作区|build_workarea|build_base/.test(taskText) && !hasBase,
+    /熔炉|熔炼|furnace/.test(taskText) && !workshopReady,
     /煤|coal/.test(taskText) && !(Number.isFinite(y) && y < 25),
     /铁矿|iron_ore|鱼骨/.test(taskText) && !ironPick,
     /铁镐|盾牌|铁剑|铁甲|装备/.test(taskText) && !(ironPick && shield && sword)
@@ -118,13 +118,13 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
     "石镐" + (stonePick ? "已确认" : "未确认") + "，石斧" + (stoneAxe ? "已确认" : "未确认"),
     logs + " 原木、" + meat + " 食物、" + wool + " 羊毛；羊毛为可选目标",
     Number.isFinite(y) ? "当前 Y=" + y.toFixed(1) : "等待坐标",
-    hasBase ? "已记录基地工作区" : "尚无基地工作区记录",
+    workshopReady ? "已确认熔炉或铁制产物" : "尚未确认熔炉或铁制产物",
     coal + " 煤/木炭，当前 Y=" + (Number.isFinite(y) ? y.toFixed(1) : "未知"),
     iron + " 铁矿/粗铁/铁锭，当前 Y=" + (Number.isFinite(y) ? y.toFixed(1) : "未知"),
     "铁镐" + (ironPick ? "✓" : "—") + "，盾牌" + (shield ? "✓" : "—") + "，铁剑" + (sword ? "✓" : "—") + "，铁甲" + armor + "/4",
     reachedDeep ? "当前或已施工矿道确认到达 Y≤-55" : "尚未确认到达 Y=-55",
     "散钻" + count("diamond") + "，当前成品折算" + diamondCredit + "（护甲" + ["helmet","chestplate","leggings","boots"].reduce((sum,kind)=>sum+(ownedDiamond(kind)?diamondCosts[kind]:0),0) + "/24、镐" + (ownedDiamond("pickaxe")?3:0) + "/3、剑" + (ownedDiamond("sword")?2:0) + "/2、台" + (count("enchanting_table")||tableBuilt?2:0) + "/2），基础还缺" + diamondsMissing + "钻；只计当前持有/穿戴及已验证设施",
-    "地下据点" + (hasBase ? "✓" : "—") + "，铁桶" + (bucket ? "✓" : "—") + "，钻石装备" + (diamondKit ? "齐全" : "待补齐") + "；弓弩/农田为尝试目标",
+    "铁桶" + (bucket ? "✓" : "—") + "，钻石装备" + (diamondKit ? "齐全" : "待补齐") + "；弓弩/农田为尝试目标",
     "附魔台" + (tableBuilt ? "已验证" : "未验证") + "，地狱门" + (portalBuilt ? "已验证" : "未验证") + "，背包黑曜石" + count("obsidian"),
     "镐附魔" + (enchanted("pickaxe") ? "✓" : "—") + "，武器附魔" + (enchanted("sword") ? "✓" : "—")
   ];

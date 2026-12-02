@@ -241,22 +241,23 @@ test("wood top-up skips covered logs, stops at its target, and does no work when
 });
 
 async function workshopFixture(failSecond, run) {
-  const stock = { crafting_table: 1, stick: 4, cobblestone: 6 }, events = [];
-  let bench;
+  const stock = { crafting_table: 1, stick: 4, cobblestone: 6 }, events = [], craftTables = [];
+  let bench, originalBench;
   await fixture({ async request(url, { body = {} } = {}) {
     if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos: [0.5, 64, 0.5], dimension: "overworld" } };
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(stock).filter(([, count]) => count > 0).map(([name, count]) => ({ name, count })), empty_slots: 30 } };
     if (url === "/find_blocks") return { ok: true, result: { blocks: bench ? [{ pos: bench, name: "crafting_table" }] : [] } };
     if (url === "/get_block") return { ok: true, result: { name: bench && JSON.stringify(body.pos) === JSON.stringify(bench) ? "crafting_table" : body.pos[1] < 64 ? "stone" : "air" } };
-    if (url === "/place") { bench = body.pos;stock.crafting_table--;events.push("place");return { ok: true, result: {} }; }
+    if (url === "/place") { bench = body.pos;originalBench = body.pos;stock.crafting_table--;events.push("place");return { ok: true, result: {} }; }
     if (url === "/craft") {
+      if (body.table) craftTables.push(body.table);
       assert.ok(bench, "craft station must remain in place");events.push(`craft:${body.item}`);
       if (failSecond && body.item === "stone_pickaxe") return { ok: false, error: { code: "api_error", message: "simulated crafting failure" } };
       stock.stick -= 2;stock.cobblestone -= 3;stock[body.item] = 1;return { ok: true, result: {} };
     }
     if (url === "/dig") { events.push("dig");bench = null;stock.crafting_table++;return { ok: true, result: {} }; }
     throw new Error(`unexpected ${url}`);
-  } }, async bridge => run({ bridge, events, stock, hasBench: () => Boolean(bench) }));
+  } }, async bridge => run({ bridge, events, stock, craftTables, benchPosition: () => originalBench, hasBench: () => Boolean(bench) }));
 }
 
 const workshopJob = { mode: "craft", items: [{ item: "stone_axe", count: 1, total: true }, { item: "stone_pickaxe", count: 1, total: true }] };
@@ -333,9 +334,11 @@ test("ordinary work first recovers a pillar whose last placement response was lo
   }, { anchors: {}, routes: {}, workareas: [], treePillar: { active: true, dimension: "overworld", base: [0, 64, 0], phase: "up", placed: [{ pos: [0, 64, 0], item: "cobblestone", confirmed: true }, { pos: [0, 65, 0], item: "cobblestone", confirmed: false }] } });
 });
 test("one temporary bench stays throughout a multi-product workshop and is reclaimed last", async () => {
-  await workshopFixture(false, async ({ bridge, events, stock }) => {
+  await workshopFixture(false, async ({ bridge, events, stock, craftTables, benchPosition }) => {
     await bridge.run("workshop", workshopJob).promise;
     assert.deepEqual(events, ["place", "craft:stone_axe", "craft:stone_pickaxe", "dig"]);
+    assert.ok(craftTables.length >= 2);
+    assert.ok(craftTables.every(pos => JSON.stringify(pos) === JSON.stringify(benchPosition())));
     assert.equal(stock.crafting_table, 1);
   });
 });
@@ -388,54 +391,6 @@ test("workstation approach tries another side after its closest standing cell is
     assert.ok(moves.some(([x, z]) => x === 7.5 && z === 0.5));
     assert.ok(moves.some(([x, z]) => x === 8.5 && z === 1.5));
   });
-});
-
-test("base resumes its saved height and dimensions and leaves a usable two-block doorway", async () => {
-  let pos = [0.5, 67, 0.5];const placed = new Map();
-  const stock = { cobblestone: 128, crafting_table: 1, furnace: 1, chest: 1 };
-  await fixture({ async request(url, { body = {} } = {}) {
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld" } };
-    if (url === "/inventory") return { ok: true, result: { items: Object.entries(stock).map(([name, count]) => ({ name, count })), empty_slots: 30 } };
-    if (url === "/get_block") return { ok: true, result: { name: placed.get(body.pos.join(",")) || (body.pos[1] < 64 ? "stone" : "air"), diggable: true } };
-    if (url === "/move_to") { pos = [body.x, body.y, body.z];return { ok: true, result: {} }; }
-    if (url === "/place") { placed.set(body.pos.join(","), body.item);stock[body.item]--;return { ok: true, result: {} }; }
-    throw new Error(`unexpected ${url}`);
-  } }, async bridge => {
-    const outcome = await bridge.run("build_base", { name: "checkpoint", width: 9, depth: 9 }).promise;
-    assert.deepEqual(outcome.result.min, [-2, 63, -2]);
-    assert.deepEqual(outcome.result.max, [2, 66, 2]);
-    assert.deepEqual(outcome.result.entrance, [2, 64, 0]);
-    assert.deepEqual(outcome.result.exit, [3, 64, 0]);
-    assert.ok(!placed.has("2,64,0") && !placed.has("2,65,0"));
-    assert.ok(!placed.has("1,64,0"), "furniture must not block the door route");
-    assert.deepEqual(pos, [3.5, 64, 0.5], "the completed house script must leave the bot outside the doorway");
-  }, { anchors: {}, routes: {}, workareas: [], baseBuilds: { checkpoint: { center: [0, 64, 0], floorY: 63, width: 5, depth: 5, wallHeight: 3, material: "cobblestone", phase: "walls", complete: false, dimension: "overworld" } } });
-});
-
-test("base repairs a previously sealed entrance through its protected shell and exits", async () => {
-  let pos = [0.5, 64, 0.5];
-  const blocked = new Set(["2,64,0", "2,65,0", "3,64,0"]);
-  const facilities = new Map([["1,64,1", "crafting_table"], ["1,64,-1", "furnace"], ["-1,64,1", "chest"]]);
-  const saved = {
-    anchors: {}, routes: {},
-    workareas: [{ name: "checkpoint", dimension: "overworld", min: [-2, 63, -2], max: [3, 66, 2], entrance: [2, 64, 0], exit: [3, 64, 0], facilities: { crafting_table: [1, 64, 1], furnace: [1, 64, -1], chest: [-1, 64, 1] } }],
-    baseBuilds: { checkpoint: { center: [0, 64, 0], floorY: 63, width: 5, depth: 5, wallHeight: 3, material: "cobblestone", phase: "complete", complete: true, dimension: "overworld", entrance: [2, 64, 0], exit: [3, 64, 0], facility_crafting_table: [1, 64, 1], facility_furnace: [1, 64, -1], facility_chest: [-1, 64, 1] } }
-  };
-  await fixture({ async request(url, { body = {} } = {}) {
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld" } };
-    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_pickaxe", count: 1, slot: 36 }, { name: "cobblestone", count: 32 }], held: { name: "stone_pickaxe", count: 1, slot: 36 }, empty_slots: 30 } };
-    if (url === "/get_block") return { ok: true, result: { name: facilities.get(body.pos.join(",")) || (body.pos[1] < 64 ? "stone" : blocked.has(body.pos.join(",")) ? "cobblestone" : "air"), diggable: true } };
-    if (url === "/dig") { blocked.delete(body.pos.join(","));return { ok: true, result: {} }; }
-    if (url === "/move_to") { pos = [body.x, body.y, body.z];return { ok: true, result: { pos } }; }
-    throw new Error(`unexpected ${url}`);
-  } }, async bridge => {
-    const outcome = await bridge.run("build_base", { name: "checkpoint" }).promise;
-    assert.deepEqual(outcome.result.entrance, [2, 64, 0]);
-    assert.deepEqual(outcome.result.exit, [3, 64, 0]);
-    assert.deepEqual([...blocked], []);
-    assert.deepEqual(pos, [3.5, 64, 0.5]);
-    assert.equal(outcome.state.baseBuilds.checkpoint.complete, true);
-  }, saved);
 });
 
 test("zero-progress fishbone chooses a solid face at the new position without rewinding to the cave edge", async () => {

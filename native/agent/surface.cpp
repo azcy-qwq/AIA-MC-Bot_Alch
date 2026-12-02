@@ -3,7 +3,15 @@ namespace mc {
 J Engine::gatherSurface(const J& goals,J& survey){
   auto currentInventory=inventory();
   auto needed=[&](std::string item){bool capacity=currentInventory.value("empty_slots",36)>0;for(const auto& stack:currentInventory.value("items",J::array()))if(name(stack)==item&&stack.value("count",64)<64)capacity=true;for(const auto& g:goals)if(g.value("item",std::string())==item&&count(currentInventory,item)<g.value("count",1)&&capacity)return true;return false;};
-  auto localFailure=[](const Failure&e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","unsafe_excavation","falling_block_risk","out_of_reach","out_of_range","not_visible","no_line_of_sight","dig_unconfirmed","dig_not_applied","no_progress","no_such_entity"}.count(e.code)>0;};
+  auto localFailure=[](const Failure&e){
+    static const std::set<std::string> codes={
+      "path_not_found","navigation_failed","unreachable","no_path","stalled","not_loaded",
+      "unsafe_navigation","unsafe_excavation","falling_block_risk","out_of_reach","out_of_range",
+      "not_visible","no_line_of_sight","dig_unconfirmed","dig_not_applied","no_progress",
+      "no_such_entity","no_support","occupied","place_failed","place_not_applied"
+    };
+    return codes.count(e.code)>0;
+  };
   auto& records=survey["resourceTargets"];if(!records.is_object())records=J::object();
   P origin=point(status()["pos"]);int cut=0,hunted=0;
   // Inventory targets are outputs. Block queries contain plants; entity
@@ -29,7 +37,7 @@ J Engine::gatherSurface(const J& goals,J& survey){
       if(protectedAt(harvest)){record["status"]="protected";continue;}
       record["status"]="pending";save();
       try{
-        approach(harvest);int before=count(currentInventory,"sugar_cane");
+        approach(harvest,false,true,true);int before=count(currentInventory,"sugar_cane");
         auto cutPlant=[&](){
           if(name(block(harvest,true))!="sugar_cane")return;
           if(name(block(add(harvest,{0,-1,0}),true))!="sugar_cane")throw Failure("unsafe_excavation","甘蔗根部已变化，不挖根");

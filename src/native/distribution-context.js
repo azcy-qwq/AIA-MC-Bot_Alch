@@ -117,6 +117,6 @@ export function buildDistributionContext({ snapshot = {}, strategicPlan, executi
     memory: { facts: relevantMemories(memory, memoryArchive, activeTask, status.position, status.dimension) },
     recentActionFailure: failure, craftReadiness: craftReadiness(snapshot.inventory, phase.currentIndex, activeTask,/附魔/.test(strategicPlan?.mission||"")),
     mission: snapshot.mission ? { goal: snapshot.mission.goal, ready: snapshot.mission.ready, missing: snapshot.mission.missing } : undefined,
-    control: { forbiddenActions: miningFocus ? ["build_base", "build_workarea"] : [], discardableItems: ["cobblestone", "cobbled_deepslate", "stone", "deepslate", "andesite", "granite", "diorite", "tuff", "smooth_basalt", "basalt", "blackstone", "calcite", "dirt", "gravel", "sand", "red_sand", "leaf_litter", "wildflowers"], laneSelection: "继续工作使用原laneId；确需新矿道时使用nativeState.nextUnusedLaneId，其他旧编号可能对应远处旧矿道。discard_items仅允许discardableItems内的普通石料泥沙及落叶杂花，红石等矿物保留随身；存取必须明确指定据点箱子，禁止随地放箱存矿。", note: miningFocus ? "当前以深层采钻为主，不为清槽另建基地或工作区，只清理允许的普通石料；存矿须安排返回据点" : "" }
+    control: { forbiddenActions: [], discardableItems: ["cobblestone", "cobbled_deepslate", "stone", "deepslate", "andesite", "granite", "diorite", "tuff", "smooth_basalt", "basalt", "blackstone", "calcite", "dirt", "gravel", "sand", "red_sand", "leaf_litter", "wildflowers"], laneSelection: "继续工作使用原laneId；确需新矿道时使用nativeState.nextUnusedLaneId，其他旧编号可能对应远处旧矿道。discard_items仅允许discardableItems内的普通石料泥沙及落叶杂花，红石等矿物保留随身；存取必须明确指定据点箱子，禁止随地放箱存矿。", note: miningFocus ? "当前以深层采钻为主，不为清槽另建基地或工作区，只清理允许的普通石料；存矿须安排返回据点" : "" }
   };
 }

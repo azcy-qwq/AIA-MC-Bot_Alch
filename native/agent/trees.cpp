@@ -59,7 +59,15 @@ J Engine::harvestTrees(const J& p){
   // locally unavailable and continue with the rest of the connected tree;
   // /dig confirmation remains mandatory and the coordinate is recorded as
   // rejected for this harvest pass.
-  auto localFailure=[](const Failure& e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","out_of_range","no_progress","dig_unconfirmed","dig_not_applied","place_failed","place_not_applied","scaffold_position"}.count(e.code)>0;};
+  auto localFailure=[](const Failure& e){
+    static const std::set<std::string> codes={
+      "path_not_found","navigation_failed","unreachable","no_path","stalled","not_loaded",
+      "unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea",
+      "out_of_reach","out_of_range","no_progress","dig_unconfirmed","dig_not_applied",
+      "no_support","occupied","place_failed","place_not_applied","scaffold_position"
+    };
+    return codes.count(e.code)>0;
+  };
   int current=total(),initial=current,mined=0,trees=0,explored=0,scans=0,incomplete=0;
   auto collectWood=[&](){collectDrops({{"types",types},{"radius",6}});current=total();};
   const auto start=status();P origin=point(start["pos"]);std::set<P> rejected,visited{origin};
@@ -86,7 +94,7 @@ J Engine::harvestTrees(const J& p){
   requireSurface(start);
   auto approachTree=[&](P targetBlock){
     confirmedStand.reset();
-    approach(targetBlock,false,true);
+    approach(targetBlock,false,true,true);
     requireSurface(status());
   };
   auto climbFor=[&](P targetBlock){
@@ -184,9 +192,9 @@ J Engine::harvestTrees(const J& p){
         saveTree();
       }
       if(candidates.empty()){
-        if(explored++>=explore)throw Failure("resource_unavailable","附近没有可达树木",{{"currentCount",current},{"mined",mined},{"incompleteTrees",incomplete}});
+        if(explored++>=explore)throw Failure("resource_unavailable","附近没有可达树木",{{"currentCount",current},{"mined",mined},{"incompleteTrees",incomplete},{"pos",status()["pos"]}});
         confirmedStand.reset();
-        if(!exploreResourceGround(origin,visited,true))throw Failure("resource_unavailable","没有可达树木或地表探索位置",{{"currentCount",current},{"mined",mined}});
+        if(!exploreResourceGround(origin,visited,true))throw Failure("resource_unavailable","没有可达树木或地表探索位置",{{"currentCount",current},{"mined",mined},{"pos",status()["pos"]}});
         continue;
       }
       tool(true);

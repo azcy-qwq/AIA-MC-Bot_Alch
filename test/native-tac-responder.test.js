@@ -86,8 +86,8 @@ test('real executor reports a failed Tac outcome and keeps the original task que
   assert.deepEqual(runs,['gather_resources','survive']);assert.equal(executor.paused,true);assert.equal(executor.queueLength,1);
   responder.submit({urgent:false,safe:true});await tick();assert.deepEqual(runs,['gather_resources','survive','gather_resources']);await executor.stop();
 });
-for(const type of ['gather_resources','build_workarea','build_base'])test(`real executor retains ${type} and dependent work through combat preemption`,async()=>{
-  const runs=[],events=new EventBus();const bridge={run(type,params){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});const run={type,params,complete:()=>resolve({result:{},state:{}})};runs.push(run);return {promise,cancel:async()=>{reject(Object.assign(new Error('interrupted'),{code:'cancelled'}));await promise.catch(()=>{});}};}};
+for(const type of ['gather_resources','explore_cave','fishbone_mine'])test(`real executor retains ${type} and dependent work through combat preemption`,async()=>{
+  const runs=[],events=new EventBus();const bridge={run(type,params){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});const run={type,params,complete:()=>resolve({result:type==='fishbone_mine'?{stopReason:'lane_complete'}:{},state:{}})};runs.push(run);return {promise,cancel:async()=>{reject(Object.assign(new Error('interrupted'),{code:'cancelled'}));await promise.catch(()=>{});}};}};
   const executor=new NativeExecutor({bridge,eventBus:events});const responder=new NativeTacResponder({executor,events});
   executor.enqueuePlan({planId:'preserve',tasks:[{id:'original',title:'original',actions:[{type,params:{label:'same-objective'}},{type:'mark_anchor',params:{name:'after'}}]}]});
   const done=responder.submit({urgent:true,kind:'combat',priority:30,params:{kind:'combat'}});await tick();

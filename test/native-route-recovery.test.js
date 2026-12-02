@@ -40,6 +40,83 @@ test("fishbone walks an existing supported passage without classifying its air a
   },{anchors:{},routes:{},workareas:[],fishboneRoutes:{"fishbone:walking":lane}});
 });
 
+for (const floor of ["stone", "air", "water", "waterlogged"]) test(`resource access handles a ${floor} floor after pathfinding fails`, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-resource-access-"));
+  let pos = [0.5, 64, 0.5], collectedStone = 0;
+  const dug = new Set(), placed = new Set(), key = point => point.join(",");
+  let navigationFailures = 0;
+  const targetType = "stone";
+  const api = { async request(url, { body = {} } = {}) {
+    if (url === "/status") return { ok: true, result: { pos, alive: true, ready: true, health: 20, dimension: "overworld", on_ground: true } };
+    if (url === "/inventory") return { ok: true, result: { items: [
+      { name: "stone_pickaxe", count: 1 }, { name: "dirt", count: 4 - placed.size },
+      { name: "cobblestone", count: collectedStone }
+    ], empty_slots: 30, held: { name: "stone_pickaxe", count: 1 } } };
+    if (url === "/find_blocks") return { ok: true, result: { blocks: [{ name: targetType, pos: [6, 64, 0] }] } };
+    if (url === "/get_block") {
+      const [x, y, z] = body.pos;
+      const cell = key(body.pos);
+      const name = placed.has(cell) ? "dirt" : cell === "1,63,0" ? (floor === "waterlogged" ? "cobblestone" : floor)
+        : dug.has(cell) || (x === 0 && z === 0 && y >= 64) || (x === 4 && z === 0 && (y === 64 || y === 65)) ? "air" : "stone";
+      return { ok: true, result: { name, pos: body.pos, diggable: true,
+        properties: floor === "waterlogged" && cell === "1,63,0" ? { waterlogged: true } : {} } };
+    }
+    if (url === "/place") {
+      assert.deepEqual(body.pos, [1, 63, 0]);
+      placed.add(key(body.pos));
+      return { ok: true, result: {} };
+    }
+    if (url === "/dig") {
+      if (body.pos.join(",") === "6,64,0" && Math.abs(Math.floor(pos[0]) - 6) > 3)
+        return { ok: false, error: { code: "out_of_reach", message: "simulated mining reach limit" } };
+      dug.add(key(body.pos));
+      if (body.pos.join(",") === "6,64,0") collectedStone++;
+      return { ok: true, result: {} };
+    }
+    if (url === "/move_to") {
+      const landing = [Math.floor(body.x), Math.floor(body.y), Math.floor(body.z)];
+      if (Math.abs(body.x - pos[0]) !== 1 || (!dug.has(key(landing)) && key(landing) !== "4,64,0")) {
+        navigationFailures++;
+        return { ok: false, error: { code: "path_not_found", message: "simulated blocked route" } };
+      }
+      pos = [body.x, body.y, body.z];
+      return { ok: true, result: { pos } };
+    }
+    throw new Error(`unexpected API request ${url}`);
+  } };
+  const bridge = new NativeBridge({ api, stateFile: path.join(dir, "state.json"), executable: process.env.NATIVE_TEST_EXE });
+  try {
+    const outcome = await bridge.run("mine_vein", { types: [targetType], targetCount: 1, radius: 8, exploreSteps: 0 }).promise;
+    assert.ok(navigationFailures > 0);
+    if (floor === "water" || floor === "waterlogged") {
+      assert.equal(outcome.result.code, "resource_unavailable");
+      assert.equal(dug.size + placed.size, 0);
+      return;
+    }
+    assert.equal(outcome.result.currentCount, 1, JSON.stringify(outcome.result));
+    assert.equal(placed.size, floor === "air" ? 1 : 0);
+    assert.deepEqual(pos, [4.5, 64, 0.5]);
+    assert.ok(dug.has("1,64,0") && dug.has("1,65,0"));
+    assert.ok(dug.has("6,64,0"));
+  } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("resource work exits before any mining API call while the bot is submerged", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-resource-submerged-"));
+  const calls = [];
+  const api = { async request(url) {
+    calls.push(url);
+    if (url === "/status") return { ok: true, result: { pos: [0.5, 64, 0.5], alive: true, ready: true, health: 20, dimension: "overworld", on_ground: false, in_water: true, submerged: true } };
+    throw new Error(`unsafe resource job called ${url}`);
+  } };
+  const bridge = new NativeBridge({ api, stateFile: path.join(dir, "state.json"), executable: process.env.NATIVE_TEST_EXE });
+  try {
+    const outcome = await bridge.run("mine_vein", { types: ["diamond_ore"] }).promise;
+    assert.equal(outcome.result.code, "resource_unsafe_position");
+    assert.deepEqual(calls, ["/status"]);
+  } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("upstairs cavity detection uses the destination height rather than the old horizontal slice",async()=>{
   await scenario(([x,y,z])=>{
     if(x===0&&z===0&&y>=64)return "air";

@@ -35,7 +35,7 @@ export class DistributionPrefetch {
     const current = this.current, p = data.progress;
     if (!current || (data.runId && current.runId !== data.runId) || !p || ["starting", "finished", "warning"].includes(p.phase)) return;
     let completed = p.workCompleted, total = p.workTotal;
-    if (!finite(total) && /^(staircase_up|staircase_down|build_workarea|pillar|smelt)$/.test(p.phase)) { completed = p.completed; total = p.total; }
+    if (!finite(total) && /^(staircase_up|staircase_down|pillar|smelt)$/.test(p.phase)) { completed = p.completed; total = p.total; }
     if (finite(total) && total >= 0 && finite(completed) && completed >= 0) {
       current.units = total; current.completed = Math.min(total, completed);
       const delta = current.completed - current.lastUnits, elapsed = this.now() - current.lastUnitAt;
@@ -101,7 +101,7 @@ export class DistributionPrefetch {
       remainingMs += prediction.expectedMs; lowerMs += prediction.lowerMs;
     }
     // Cold-start excavation needs actual progress, not an invented deadline.
-    const needsProgress = ["chop_tree", "mine_vein", "fishbone_mine", "staircase_up", "staircase_down", "build_workarea", "build_base"].includes(current.action.type);
+    const needsProgress = ["chop_tree", "mine_vein", "fishbone_mine", "staircase_up", "staircase_down"].includes(current.action.type);
     return { remainingMs, lowerMs, elapsedMs, source, stalled, ready: !needsProgress || current.completed > 0 || (history?.samples || 0) >= 3, completed: current.completed, total: current.units, samples: history?.samples || 0, rateSamples: history?.rateSamples || 0, pending: pending.length };
   }
   tick() {

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
-async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, carried = false, enclosed = false, failFill = false }, run) {
+async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, carried = false, enclosed = false, failFill = false, failFurnacePlacement = false }, run) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "mc-smelt-")), stateFile = path.join(directory, "state.json");
   const furnace = [1, 64, 0], puts = [], values = { ...stock };
   let sections = { input, fuel, output }, loaded = false, placed = !carried;
@@ -23,7 +23,10 @@ async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, 
     }
     if (url === "/place") {
       assert.deepEqual(body.pos, furnace);
-      if (body.item === "furnace") { assert.equal(values.furnace, 1);values.furnace--;placed = true; }
+      if (body.item === "furnace") {
+        if (failFurnacePlacement) { failFurnacePlacement = false;return { ok: false, error: { code: "place_failed", message: "simulated station placement failure" } }; }
+        assert.equal(values.furnace, 1);values.furnace--;placed = true;
+      }
       else {
         assert.equal(body.item, "cobblestone");
         assert.equal(placed, false);
@@ -109,6 +112,18 @@ test("a temporary furnace restores its recess after collecting output and resume
       const resumed = await bridge.run("mark_anchor", { name: "work" }).promise;
       assert.equal(wall(), "cobblestone");
       assert.deepEqual(resumed.state.temporaryFacilities, {});
+    });
+});
+
+test("a failed temporary furnace placement backfills the opened wall before returning", async () => {
+  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1, stone_pickaxe: 1 }, carried: true, enclosed: true, failFurnacePlacement: true },
+    async ({ bridge, values, wall }) => {
+      await assert.rejects(bridge.run("workshop", { mode: "smelt", item: "raw_iron", count: 3 }).promise,
+        error => error.code === "place_failed");
+      assert.equal(values.furnace, 1, "failed placement must not consume the carried station");
+      assert.equal(wall(), "cobblestone", "the excavated wall opening must be restored");
+      const restored = await bridge.run("inspect_state", {}).promise;
+      assert.deepEqual(restored.state.temporaryFacilities, {});
     });
 });
 

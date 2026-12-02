@@ -5,8 +5,6 @@ Engine::Engine(const J& init):stateFile(init.value("stateFile",std::string())) {
   if(!stateFile.empty()){std::ifstream in(stateFile);if(in.good()){try{in>>state;}catch(...){throw Failure("state_corrupt","本地路线/工作区状态损坏，拒绝覆盖");}}}
   for(auto k:{"anchors","routes","facilityCache","deferredOres","caveSurveys","resourceSurveys"})if(!state.contains(k)||!state[k].is_object())state[k]=J::object();
   if(!state.contains("workareas"))state["workareas"]=J::array();
-  if(!state.contains("workareaBuilds"))state["workareaBuilds"]=J::object();
-  if(!state.contains("baseBuilds"))state["baseBuilds"]=J::object();
   if(init.contains("imports")&&state["anchors"].empty())for(auto it=init["imports"].begin();it!=init["imports"].end();++it){if(it.value().is_array())state["anchors"][it.key()]={{"pos",it.value()},{"dimension","overworld"}};}
 }
 J Engine::api(const std::string& method,J params){
@@ -62,6 +60,14 @@ J Engine::status(bool survival){
   return s;
 }
 J Engine::inventory(){return api("inventory");}
+void Engine::requireSafeResourcePosition(){
+  const auto live=status(false);
+  if(live.value("in_lava",false)||live.value("on_fire",false))
+    throw Failure("survival_priority","危险状态，交给 Tac");
+  if(live.value("in_water",false)||live.value("submerged",false)||!live.value("on_ground",true)){
+    throw Failure("resource_unsafe_position","当前未在安全干燥的落脚点，暂缓采集",{{"pos",live["pos"]}});
+  }
+}
 J Engine::block(P p,bool fresh){if(!fresh&&cache.count(p))return cache[p];return cache[p]=api("getBlock",{{"pos",jp(p)}});}
 void Engine::observe(const std::vector<P>& points,bool fresh){J positions=J::array();std::set<P> seen;for(P p:points)if(seen.insert(p).second&&(fresh||!cache.count(p)))positions.push_back(jp(p));if(positions.empty())return;auto values=api("observeBlocks",{{"positions",positions}});if(!values.is_array()||values.size()!=positions.size())throw Failure("protocol_error","批量观察数量不符");for(size_t i=0;i<values.size();i++)cache[point(positions[i])]=values[i];}
 void Engine::save(){if(stateFile.empty())return;state["updatedAt"]=wallms();std::filesystem::path path(stateFile);if(path.has_parent_path())std::filesystem::create_directories(path.parent_path());std::string temp=stateFile+".tmp";{std::ofstream out(temp);if(!out)throw Failure("state_write","无法保存本地坐标状态");out<<state.dump(2);out.flush();if(!out)throw Failure("state_write","本地状态写入失败");}if(std::filesystem::exists(path)){std::filesystem::copy_file(path,stateFile+".bak",std::filesystem::copy_options::overwrite_existing);std::filesystem::remove(path);}std::filesystem::rename(temp,path);}
@@ -152,7 +158,7 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
   sweepingOres=false;
 }
 void Engine::dig(P p,bool collect,bool workarea,bool sweep){
-  if(protectedAt(p)&&!doorwayRepairs.count(p))throw Failure("protected_workarea","工作区禁止挖掘",{{"pos",jp(p)}});
+  if(protectedAt(p))throw Failure("protected_workarea","工作区禁止挖掘",{{"pos",jp(p)}});
   std::vector<P> checks{p,add(p,{0,1,0})};for(auto v:dirs)checks.push_back(add(p,v));observe(checks,true);auto b=block(p);if(air(b))return;
   if(name(b).empty()||important(b)||liquid(b)||!b.value("diggable",true)||(!terrain(b)&&name(b)!="obsidian"&&name(b)!="sugar_cane"&&!ends(name(b),"_log")&&!ends(name(b),"_stem")&&!ends(name(b),"_leaves")))throw Failure("unsafe_excavation","拒绝未知、重要或危险方块",{{"block",b},{"pos",jp(p)}});
   P roof=add(p,{0,1,0});auto above=block(roof);

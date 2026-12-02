@@ -180,9 +180,12 @@ test("Distribution accepts complete scripts and rejects raw API tool calls", () 
   assert.throws(()=>normalizeNativePlan({tasks:[{actions:[{type:"dig",params:{pos:[0,64,0]}}]}]}),/仅允许 C\+\+ 自动化脚本/);
 });
 
-test("Distribution exposes the resumable cottage building script", () => {
-  const plan = normalizeNativePlan({tasks:[{title:"建小家",actions:[{type:"build_house",params:{width:7,depth:7,style:"cottage"}}]}]});
-  assert.equal(plan.tasks[0].actions[0].type, "build_house");
+test("Distribution skips retired construction and its dependent actions", () => {
+  const plan = normalizeNativePlan({ tasks: [
+    { actions: [{ type: "build_house" }, { type: "workshop" }] },
+    { actions: [{ type: "mine_vein" }] }
+  ] });
+  assert.deepEqual(plan.tasks.map(task => task.actions[0].type), ["mine_vein"]);
 });
 
 test("failed navigation creates one local recovery step without inserting inspection work", async () => {
@@ -235,7 +238,7 @@ test("recoverable script warnings stop dependent actions and are surfaced separa
   const bridge = { run: () => ({ promise: Promise.resolve({ result: ++calls === 1 ? { warning: true, code: "site_unavailable", message: "换一处岩壁" } : {}, state: {} }), cancel: async () => {} }) };
   events.on("action-warning", data => { warning = data; });events.on("action-error", () => { errors++; });
   const executor = new NativeExecutor({ bridge, eventBus: events });
-  executor.enqueuePlan({ planId: "warn-plan", tasks: [{ id: "warn-task", title: "据点", actions: [{ type: "build_workarea", params: {} }, { type: "workshop", params: {} }] }] });
+  executor.enqueuePlan({ planId: "warn-plan", tasks: [{ id: "warn-task", title: "采矿", actions: [{ type: "mine_vein", params: {} }, { type: "workshop", params: {} }] }] });
   await new Promise(resolve => { const check = setInterval(() => { if (warning) { clearInterval(check);resolve(); } }, 5); });
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(calls, 1);
@@ -280,15 +283,15 @@ test("Distribution preserves the failed task and asks to repair and redelegate i
   const { NativeDistribution } = await import("../src/native/distribution.js");
   const { EventBus } = await import("../src/core/events.js");
   const events = new EventBus();let context;
-  const original = { planId: "original", tasks: [{ id: "base", title: "建立据点", goal: "在岩壁内开凿两格高工作区", actions: [{ type: "build_workarea", params: {} }] }] };
-  const distribution = new NativeDistribution({ provider: { createAutomationPlan: async input => { context = input.context;return { rationale: "修复前置条件", tasks: [{ title: "寻找另一处岩壁", actions: [{ type: "build_workarea", params: { direction: "x" } }] }] }; } }, eventBus: events, memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) } });
+  const original = { planId: "original", tasks: [{ id: "base", title: "开采铁矿", goal: "取得铁矿", actions: [{ type: "mine_vein", params: {} }] }] };
+  const distribution = new NativeDistribution({ provider: { createAutomationPlan: async input => { context = input.context;return { rationale: "修复前置条件", tasks: [{ title: "寻找另一处矿点", actions: [{ type: "mine_vein", params: { radius: 20 } }] }] }; } }, eventBus: events, memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) } });
   distribution.currentPlan = original;
-  distribution.replanAfterFailure({ action: { type: "build_workarea", params: {} }, task: original.tasks[0], taskId: "base", error: { code: "workarea_site_unavailable", message: "没有可挖岩壁" } });
+  distribution.replanAfterFailure({ action: { type: "mine_vein", params: {} }, task: original.tasks[0], taskId: "base", error: { code: "resource_unavailable", message: "没有可采矿石" } });
   assert.equal(distribution.currentPlan, original);
-  events.emit("action-error", { action: { type: "build_workarea", params: {} }, task: original.tasks[0], taskId: "base", error: { code: "workarea_site_unavailable", message: "没有可挖岩壁" } });
+  events.emit("action-error", { action: { type: "mine_vein", params: {} }, task: original.tasks[0], taskId: "base", error: { code: "resource_unavailable", message: "没有可采矿石" } });
   await distribution.replan({}, { execution: {}, queuedTasks: [] });
   assert.equal(context.taskContinuity.mode, "repair_and_continue");
-  assert.equal(context.taskContinuity.activeTask.title, "建立据点");
+  assert.equal(context.taskContinuity.activeTask.title, "开采铁矿");
   assert.equal(context.failedTask.goal, original.tasks[0].goal);
 });
 
@@ -311,25 +314,4 @@ test("Distribution resumes a newer continuation despite an older warning", async
   assert.equal(distribution.lastFailure, null);
   assert.equal(plan.tasks[0].id, "escape");
   assert.equal(plan.tasks[0].title, "脱离密闭坑");
-});
-
-test("workarea failures respect cooldown and stop after repeating at the same checkpoint", async () => {
-  const { NativeDistribution } = await import("../src/native/distribution.js");
-  const { EventBus } = await import("../src/core/events.js");
-  const events = new EventBus();
-  const task = { id: "base", title: "建工作区", actions: [{ type: "build_workarea", params: { name: "Y24熔炼工作区", direction: "x" } }] };
-  let generated = 0;
-  const distribution = new NativeDistribution({ provider: { createAutomationPlan: async () => { generated++; return { tasks: [{ title: "重复工作区", actions: [{ type: "build_workarea", params: task.actions[0].params }] }] }; } }, eventBus: events, memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) }, filePath: null });
-  const emitFailure = () => events.emit("action-warning", { action: task.actions[0], task, taskId: task.id, warning: { code: "workarea_incomplete", result: { completed: 7 }, message: "navigation_failed" } });
-  emitFailure();
-  assert.equal(distribution.resumeExact, true);
-  assert.equal(distribution.continuingTask.id, "base");
-  assert.equal((await distribution.replan({ status: { alive: true } }, { execution: {} })).tasks.length, 0);
-  emitFailure();
-  assert.equal(distribution.resumeExact, false);
-  assert.equal(distribution.continuingTask, null);
-  assert.equal(distribution.lastFailure.error.code, "workarea_stalled");
-  assert.equal((await distribution.replan({ status: { alive: true } }, { execution: {} })).tasks.length, 0);
-  assert.equal((await distribution.replan({ status: { alive: true } }, { execution: {} })).tasks.length, 0);
-  assert.equal(generated, 1);
 });

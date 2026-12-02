@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { errorData } from "./bridge.js";
 
 const RETRYABLE_READ_FAILURES = new Set(["network_error", "request_timeout", "api_unavailable", "block_check_failed", "observation_failed"]);
-const RESUMABLE_ACTIONS = new Set(["chop_tree", "mine_vein", "fishbone_mine", "explore_cave", "gather_resources", "move_to", "route_navigate", "staircase_down", "staircase_up", "build_base", "build_house"]);
+const RESUMABLE_ACTIONS = new Set(["chop_tree", "mine_vein", "fishbone_mine", "explore_cave", "gather_resources", "move_to", "route_navigate", "staircase_down", "staircase_up"]);
 
 export function hasSurveyGoal(action) {
   return ["explore_cave", "gather_resources"].includes(action?.type)
@@ -171,7 +171,7 @@ export class NativeExecutor {
     this.paused = true;const item = this.running, handle = this.handle;
     if (handle) await handle.cancel();
     if (this.running) await new Promise(resolve => this.idleWaiters.push(resolve));
-    const resumable = new Set(["chop_tree", "mine_vein", "fishbone_mine", "explore_cave", "gather_resources", "move_to", "route_navigate", "navigation_recover", "staircase_up", "staircase_down", "build_workarea", "build_base", "build_house"]);
+    const resumable = new Set(["chop_tree", "mine_vein", "fishbone_mine", "explore_cave", "gather_resources", "move_to", "route_navigate", "navigation_recover", "staircase_up", "staircase_down"]);
     if (resume && item?.error?.code === "cancelled" && resumable.has(item.action.type)) this.queue.unshift({ ...item, error: null, queuedAt: Date.now(), startedAt: null });
     else if (item?.error?.code === "cancelled" && item.task) this.queue = this.queue.filter(next => next.planId !== item.planId);
     return item;

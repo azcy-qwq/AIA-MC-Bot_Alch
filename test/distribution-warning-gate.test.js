@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { EventBus } from "../src/core/events.js";
 import { NativeDistribution } from "../src/native/distribution.js";
 
@@ -96,26 +99,54 @@ test("low-health unequipped bot descends for shelter even during daytime", async
   assert.equal(plan.tasks[0].actions[0].type, "staircase_down");
 });
 
-test("unavailable healing releases a stalled workarea gate for one reassessment", async () => {
-  const events = new EventBus();
-  let calls = 0;
-  const d = new NativeDistribution({
-    eventBus: events,
-    provider: { createAutomationPlan: async () => {
-      calls++;
-      return { tasks: [{ title: "继续地下资源工作", actions: [{ type: "mine_vein", params: { types: ["iron_ore"], targetCount: 3 } }] }] };
-    } },
-    memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) }, filePath: null
+test("a retired building checkpoint cannot hold the queue after loading old state", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "retired-workarea-"));
+  try {
+    const filePath = path.join(dir, "distribution.json");
+    const oldAction = { type: "build_workarea", params: { direction: "x", name: "shelter" } };
+    const oldTask = { id: "old-workarea", actions: [oldAction, { type: "workshop" }] };
+    await writeFile(filePath, JSON.stringify({
+      currentPlan: { tasks: [oldTask] }, continuingTask: oldTask, resumeExact: true,
+      lastFailure: { action: oldAction, task: oldTask, error: { code: "workarea_stalled" }, at: Date.now() },
+      workareaBlocked: { completed: 25, checked: true }
+    }));
+    const events = new EventBus();
+    let calls = 0;
+    const d = new NativeDistribution({
+      eventBus: events,
+      provider: { createAutomationPlan: async () => {
+        calls++;
+        return { tasks: [{ title: "继续地下资源工作", actions: [{ type: "mine_vein", params: { types: ["iron_ore"], targetCount: 3 } }] }] };
+      } },
+      memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) }, filePath
+    });
+    await d.load();
+    assert.deepEqual(d.currentPlan.tasks, []);
+    assert.equal(d.continuingTask, null);
+    const plan = await d.replan({
+      status: { alive: true, ready: true, health: 6.5, food: 17, on_ground: true, dimension: "overworld", pos: [179.5, 1, 6.5] },
+      inventory: { items: [] }
+    }, { nativeState: { combat: { healingDeferred: { health: 6.5, food: 17, dimension: "overworld" } } } });
+    assert.equal(calls, 1);
+    assert.equal(plan.tasks[0].actions[0].type, "mine_vein");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("changing the radius cannot replay a failed resource search in the same area", async () => {
+  const eventBus = new EventBus();
+  const action = { type: "mine_vein", params: { types: ["iron_ore"], targetCount: 3, radius: 8 } };
+  const d = new NativeDistribution({ eventBus, filePath: null,
+    provider: { createAutomationPlan: async () => ({ tasks: [{ actions: [
+      { ...action, params: { ...action.params, radius: 15 } }
+    ] }] }) },
+    memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) }
   });
-  d.workareaBlocked = { key: JSON.stringify({ direction: "x", name: "shelter" }), completed: 25, checked: true };
-  d.lastFailure = { error: { code: "workarea_stalled" }, at: Date.now() };
-  const plan = await d.replan({
-    status: { alive: true, ready: true, health: 6.5, food: 17, on_ground: true, dimension: "overworld", pos: [179.5, 1, 6.5] },
-    inventory: { items: [] }
-  }, { nativeState: { combat: { healingDeferred: { health: 6.5, food: 17, dimension: "overworld" } } } });
-  assert.equal(calls, 1);
-  assert.equal(d.workareaBlocked, null);
-  assert.equal(plan.tasks[0].actions[0].type, "mine_vein");
+  const snapshot = { status: { alive: true, ready: true, pos: [0, 20, 0], dimension: "overworld" } };
+  await d.replan(snapshot, {});
+  eventBus.emit("action-warning", { action, warning: { code: "resource_unavailable", details: { mined: 0 } } });
+  assert.deepEqual((await d.replan(snapshot, { repair: true })).tasks, []);
+  const newArea = { status: { ...snapshot.status, pos: [20, 20, 0] } };
+  assert.equal((await d.replan(newArea, { repair: true })).tasks[0].actions[0].params.radius, 15);
 });
 
 test("low-health bot without food exits a trial chamber through the safest observed walkable neighbor", async () => {

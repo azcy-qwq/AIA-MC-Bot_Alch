@@ -15,10 +15,8 @@ Tac (persistent C++ monitor)┘       │
 - `staircase_up` / `staircase_down`：先尝试直达，再验证净空、支撑后挖出斜向阶梯。
 - `fishbone_mine` / `mine_vein`：持续挖掘主巷与支脉或收集已暴露矿脉。
 - `jump_attack` / `survive`：近身跳砍、脱离岩浆/缺氧/火焰、进食和低血掩体恢复。
-- `build_workarea`：预检后开凿 5×5、三格高工作区，验证并保护已完成空间，设置工作台、熔炉和箱子。
-- `build_base`：以当前位置为中心建造可扩展的临时火柴盒；先清空 5×5×3 施工体积，地板空气用建筑方块补齐，再封墙、封顶并放置工作台、熔炉和箱子，最后记录基地锚点。
 - `bridge_to` / `pillar`：按材料、支撑面和头顶净空搭路或垫高。
-- `workshop`：预检材料后合成、熔炼、储存和取物。
+- `workshop`：预检材料后合成、熔炼、储存和取物。临时工作台和熔炉用后回收，开槽一并回填。
 - `route_navigate` / `navigation_recover`：记录锚点和路线，分段重验支撑、净空及路径中的空气。
 - `recover_loot`：重生后前往记录的死亡位置收集附近掉落并恢复装备。
 

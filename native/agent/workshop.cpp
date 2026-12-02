@@ -52,6 +52,14 @@ J Engine::recipes(std::string item,int requested,const J& inv){
 static std::string temporaryKey(const std::string& dimension,const std::string& kind){
   return dimension+":"+kind;
 }
+static std::string backfillMaterial(Engine& engine,const J& stock,const std::string& original){
+  if(engine.count(stock,original)>0)return original;
+  if(original=="deepslate"&&engine.count(stock,"cobbled_deepslate")>0)return "cobbled_deepslate";
+  for(const auto* item:{"cobblestone","cobbled_deepslate","dirt","netherrack"}){
+    if(engine.count(stock,item)>0)return item;
+  }
+  return {};
+}
 P Engine::placeFacility(std::string kind,P preferred,bool temporary){
   P feet=point(status()["pos"]);std::vector<P> candidates{preferred};
   const std::string placementKey=dimension+":"+kind+":"+jp(preferred).dump();
@@ -96,11 +104,29 @@ P Engine::placeFacility(std::string kind,P preferred,bool temporary){
       const auto b=block(boundary);
       return name(b).empty()||name(b)=="void_air"||liquid(b);
     }))continue;
+    const auto stock=inventory();
+    // Stone and deepslate supply their own filler with a suitable pickaxe.
+    // Other walls, such as clay, require filler already in the inventory.
+    const auto reserved=backfillMaterial(*this,stock,original);
+    if(reserved.empty()&&((original!="stone"&&original!="deepslate")||stock.value("empty_slots",1)==0))continue;
     tool(false,original);
-    state["temporaryFacilities"][key]={{"pos",jp(q)},{"original",original}};
+    // Commit the original wall to disk before opening the recess. Cleanup
+    // can then distinguish a failed placement from a station still in use.
+    state["temporaryFacilities"][key]={{"pos",jp(q)},{"original",original},{"fill",reserved}};
     save();
-    dig(q,true,false,false);
-    place(q,kind);
+    try{
+      dig(q,true,false,false);
+      const auto material=backfillMaterial(*this,inventory(),original);
+      if(material.empty())throw Failure("facility_backfill_pending","开槽材料尚未入包，保留回填记录",{{"pos",jp(q)}});
+      state["temporaryFacilities"][key]["fill"]=material;
+      save();
+      place(q,kind);
+    }catch(const Failure& error){
+      if(error.code=="occupied"||error.code=="no_support"||error.code=="out_of_reach"||
+         error.code=="out_of_range"||error.code=="not_visible"||error.code=="place_failed"||
+         error.code=="place_not_applied")reclaimTemporaryFacility(kind,false);
+      throw;
+    }
     progress("facility_recess_opened",{{"item",kind},{"pos",jp(q)},{"original",original}});
     return q;
   }
@@ -140,7 +166,7 @@ P Engine::facility(std::string kind,const J& p){
   std::vector<P> candidates;for(auto& a:state["workareas"])if(a.value("dimension",std::string())==dimension&&a.value("facilities",J::object()).contains(kind))candidates.push_back(point(a["facilities"][kind]));
   auto found=api("findBlocks",{{"types",J::array({kind})},{"radius",32},{"limit",8}});for(auto b:found.value("blocks",J::array()))if(b.contains("pos"))candidates.push_back(point(b["pos"]));std::sort(candidates.begin(),candidates.end(),[&](P a,P b){return distance(a,feet)<distance(b,feet);});
   for(P q:candidates){if(distance(feet,q)>32||!rejected.insert(q).second||!present(q))continue;try{approach(q);return remember(q);}catch(const Failure&e){if(!navigationFailure(e))throw;}}
-  throw Failure("missing_facility","没有可达的 "+kind+"，先建造或指定工作区");
+  throw Failure("missing_facility","没有可达的 "+kind+"，请携带设施或指定可达坐标");
 }
 void Engine::reclaimTemporaryFacility(const std::string& kind,bool finished){
   const auto key=temporaryKey(dimension,kind);
@@ -157,7 +183,7 @@ void Engine::reclaimTemporaryFacility(const std::string& kind,bool finished){
   if(protectedAt(pos)||distance(point(status()["pos"]),pos)>4)return;
   try{
     const auto cell=block(pos,true);
-    const auto fill=record.value("fill",std::string());
+    auto fill=record.value("fill",std::string());
     if(name(cell)==original&&!air(cell)){clearRecord();return;}
     if(!fill.empty()&&name(cell)==fill){clearRecord();return;}
     if(name(cell)==kind){
@@ -180,22 +206,36 @@ void Engine::reclaimTemporaryFacility(const std::string& kind,bool finished){
           if(count(inventory(),item)-before<amount)return;
         }
       }
-      record["reclaimBefore"]=count(inventory(),kind);save();
+      const auto stock=inventory();
+      if(original!="air"){
+        fill=backfillMaterial(*this,stock,original);
+        if(fill.empty())throw Failure("missing_item","拆除工作站前需要预留回填材料");
+        record["fill"]=fill;
+      }
+      record["reclaimBefore"]=count(stock,kind);save();
       api("dig",{{"pos",jp(pos)},{"collect",true}});
       if(!air(block(pos,true)))throw Failure("dig_not_applied","临时工作站尚未回收");
     }else if(!air(cell))return;
     if(record.contains("reclaimBefore")&&count(inventory(),kind)<=record["reclaimBefore"].get<int>()){
-      collectDrops({{"types",J::array({kind})},{"radius",5}});
-      if(count(inventory(),kind)<=record["reclaimBefore"].get<int>())return;
+      try{collectDrops({{"types",J::array({kind})},{"radius",5},{"near",jp(pos)}});}
+      catch(const Failure& e){
+        if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"||
+           e.code=="cancelled"||e.code=="interrupted"||e.code=="state_write")throw;
+        progress("facility_pickup_pending",{{"item",kind},{"pos",jp(pos)},{"code",e.code}});
+      }
+      if(count(inventory(),kind)<=record["reclaimBefore"].get<int>())
+        progress("facility_pickup_pending",{{"item",kind},{"pos",jp(pos)}});
     }
     if(original!="air"){
       auto inv=inventory();
-      std::string material=fill;
-      if(material.empty()||count(inv,material)<1){
-        if(count(inv,original)>0)material=original;
-        else if(original=="deepslate"&&count(inv,"cobbled_deepslate")>0)material="cobbled_deepslate";
-        else material=filler();
+      std::string material=!fill.empty()&&count(inv,fill)>0?fill:backfillMaterial(*this,inv,original);
+      if(material.empty()){
+        const std::string drop=original=="stone"?"cobblestone":original=="deepslate"?"cobbled_deepslate":original;
+        collectDrops({{"types",J::array({drop})},{"radius",4},{"near",jp(pos)}});
+        inv=inventory();
+        material=backfillMaterial(*this,inv,original);
       }
+      if(material.empty())throw Failure("missing_item","缺少开槽回填材料");
       record["fill"]=material;save();
       place(pos,material);
       progress("facility_recess_backfilled",{{"item",kind},{"pos",jp(pos)},{"material",material}});
@@ -218,6 +258,15 @@ void Engine::recoverTemporaryFacilities(){
   }
   reclaimTemporaryFacility("crafting_table",false);
   reclaimTemporaryFacility("furnace",false);
+  // A nearby bare recess must be restored before ordinary work moves on.
+  const P feet=point(status()["pos"]);
+  for(std::string kind:{"crafting_table","furnace"}){
+    const auto pending=state.value("temporaryFacilities",J::object()).value(temporaryKey(dimension,kind),J());
+    if(!pending.is_object()||pending.value("original",std::string("air"))=="air")continue;
+    const P pos=point(pending["pos"]);
+    if(distance(feet,pos)<=4&&air(block(pos,true)))
+      throw Failure("facility_backfill_pending","临时工作站的开槽仍待回填",{{"item",kind},{"pos",jp(pos)}});
+  }
 }
 void Engine::reclaimWorkbench(){
   reclaimTemporaryFacility("crafting_table",true);

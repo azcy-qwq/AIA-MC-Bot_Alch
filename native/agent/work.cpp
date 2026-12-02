@@ -14,7 +14,15 @@ static J inventoryBrief(const J& inv){
   J craftable={{"woodenPickaxeUpperBound",std::min(planks/3,sticks+planks/2)},{"stonePickaxeUpperBound",std::min(stone/3,sticks+planks/2)},{"ironPickaxeUpperBound",std::min(ironIngot/3,sticks+planks/2)},{"furnaceUpperBound",stone/8},{"torchUpperBound",coal+charcoal}};
   return {{"diamondBudget",{{"total",31},{"craftedCredit",diamondCredit},{"loose",countItem("diamond")},{"missing",std::max(0,31-diamondCredit-countItem("diamond"))}}},{"stone",{{"usableBlocks",stone},{"cobblestone",countItem("cobblestone")},{"cobbledDeepslate",countItem("cobbled_deepslate")}}},{"iron",{{"ingots",ironIngot},{"rawAndOre",iron-ironIngot},{"totalUnits",iron}}},{"wood",{{"logs",logs},{"planks",plankItems},{"sticks",sticks},{"plankEquivalentIncludingLogs",planks+sticks*2}}},{"coal",{{"coal",coal},{"charcoal",charcoal},{"fuelUnits",coal+charcoal}}},{"tools",tools},{"equipped",equipped},{"craftableUpperBounds",craftable},{"emptySlots",inv.value("empty_slots",-1)}};
 }
-static bool recoverable(const Failure& e){static const std::set<std::string> allowed={"path_not_found","navigation_failed","unreachable","unsafe_excavation","unsafe_navigation","falling_block_risk","protected_workarea","out_of_reach","out_of_range","no_progress"};return allowed.count(e.code);}
+static bool recoverable(const Failure& e){
+  static const std::set<std::string> allowed={
+    "path_not_found","navigation_failed","unreachable","no_path","stalled","not_loaded",
+    "unsafe_excavation","unsafe_navigation","falling_block_risk","protected_workarea",
+    "out_of_reach","out_of_range","not_visible","no_line_of_sight","no_progress",
+    "no_support","occupied","place_failed","place_not_applied"
+  };
+  return allowed.count(e.code)>0;
+}
 static const std::vector<std::string> RUBBLE={"cobblestone","cobbled_deepslate","stone","deepslate","andesite","granite","diorite","tuff","smooth_basalt","basalt","blackstone","calcite","dirt","gravel","sand","red_sand","leaf_litter","wildflowers"};
 J Engine::maintainMiningTools(J inv){
   if(blocksDug-toolMaintenanceAt<32)return inv;toolMaintenanceAt=blocksDug;
@@ -113,10 +121,10 @@ J Engine::gather(const J& p,bool wood){
       auto live=block(pos,true);if(std::find(types.begin(),types.end(),name(live))==types.end()){rejected.insert(pos);continue;}
       if(ends(name(live),"_ore")){
         tool(false,name(live));
-        if(!localSearch&&distance(feet,pos)>8.5)approach(pos);
+        if(!localSearch&&distance(feet,pos)>8.5)approach(pos,false,false,true);
         harvestOre(pos);
       }else{
-        approach(pos,localSearch);
+        approach(pos,localSearch,false,true);
         tool(false,name(live));
         dig(pos,true,false,false);
       }
@@ -128,8 +136,8 @@ J Engine::gather(const J& p,bool wood){
       progress("gather",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"workCompleted",std::max(0,current-initialCount)},{"workTotal",std::max(0,target-initialCount)},{"remainingMs",std::max(0.0,(target-current)*perBlock)},{"nearEnd",(target-current)*perBlock<=4000},{"failures",failures}});break;
     }catch(const Failure&e){if(!recoverable(e))throw;rejected.insert(pos);failures.push_back({{"pos",jp(pos)},{"code",e.code}});if(failures.size()>8)failures.erase(failures.begin());}}
     if(worked)continue;
-    if(explored++>=explore)throw Failure("resource_unavailable","目标资源不可安全触及；已停止局部探索",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"rejected",failures}});
-    if(!exploreResourceGround(origin,visited))throw Failure("resource_unavailable","没有目标资源或安全的中距探索位置",{{"currentCount",current},{"mined",mined},{"rejected",failures}});
+    if(explored++>=explore)throw Failure("resource_unavailable","目标资源不可安全触及；已停止局部探索",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"rejected",failures},{"pos",status()["pos"]}});
+    if(!exploreResourceGround(origin,visited))throw Failure("resource_unavailable","没有目标资源或安全的中距探索位置",{{"currentCount",current},{"mined",mined},{"rejected",failures},{"pos",status()["pos"]}});
   }
   progress("finished",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"remainingMs",0}});return {{"currentCount",current},{"targetCount",target},{"mined",mined}};
 }
@@ -336,6 +344,19 @@ J Engine::run(std::string job,const J& p){
   if(job=="inspect_state")return state;
   if(job=="breathe")return breathe();
   if(job=="record_death"){setDeath(p.value("death",J::object()));return state;}
+  // Check live status again at execution. A queued resource plan can outlive
+  // the dry landing on which Distribution selected it.
+  static const std::set<std::string> resourceJobs={
+    "chop_tree","mine_vein","gather_resources","fishbone_mine","collect_drops","explore_cave"
+  };
+  if(resourceJobs.count(job)){
+    try{requireSafeResourcePosition();}
+    catch(const Failure& error){
+      if(job=="fishbone_mine"&&error.code=="resource_unsafe_position")
+        return {{"stopReason","danger"},{"targetReached",false}};
+      throw;
+    }
+  }
   // A cancelled tree job must get off its own scaffold before ordinary work
   // can navigate elsewhere. Survival and death recovery keep priority.
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTreePillar();
@@ -358,7 +379,8 @@ J Engine::run(std::string job,const J& p){
   if(job=="bridge_to"){bridge(point(p.at("target")),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
   if(job=="place"){std::string item=p.value("item",std::string());if(item.empty()||!p.contains("pos"))throw Failure("bad_args","place 需要 item 和 pos");P target=point(p["pos"]);if(item=="chest"||item=="furnace"||item=="crafting_table")target=placeFacility(item,target);else place(target,item);return {{"placed",item},{"pos",jp(target)}};}
   if(job=="pillar"){pillar(p.value("height",1),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
-  if(job=="build_workarea")return buildWorkarea(p);if(job=="build_house"){J q=p;q["style"]="cottage";if(!q.contains("name"))q["name"]="小家";return buildBase(q);}if(job=="build_base")return buildBase(p);if(job=="workshop")return workshop(p);if(job=="craft")return craft(p.at("item"),p.value("count",1),p.value("table",J()));
+  if(job=="workshop")return workshop(p);
+  if(job=="craft")return craft(p.at("item"),p.value("count",1),p.value("table",J()));
   if(job=="discard_items"){
     auto items=p.value("items",J::array());if(!items.is_array()||items.empty()||items.size()>24)throw Failure("bad_args","discard_items 需要1到24项");J result=J::array(),skipped=J::array();std::map<std::string,int> plan;auto inv=inventory();
     for(const auto& item:items){if(!item.is_object()||!item.contains("item")||!item["item"].is_string()||!item.contains("count")||!item["count"].is_number_integer())throw Failure("bad_args","丢弃条目需明确 item 和整数 count");std::string n=entityItem(item["item"].get<std::string>());int requested=item["count"];if(requested<1||requested>2304)throw Failure("bad_args","丢弃数量须为1到2304");if(std::find(RUBBLE.begin(),RUBBLE.end(),n)==RUBBLE.end()){skipped.push_back({{"item",n},{"code","protected_item"}});continue;}plan[n]+=requested;}

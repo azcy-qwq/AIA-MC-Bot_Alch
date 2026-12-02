@@ -154,7 +154,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const replanAfterInterruption = data => {
     if (!active || stopped) return;
     if (["tac", "death-recovery"].includes(data?.source)) return;
-    if (data?.warning?.code === "workarea_incomplete") return;
     distributionFailureEpoch++;
     prefetch.invalidate("当前工作中断或条件变化");
     clearTimeout(repairTimer);
@@ -164,7 +163,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     replanAfterInterruption(data);
   });
   const offActionWarning = eventBus.on("action-warning", replanAfterInterruption);
-  const offWorkareaBlocked = eventBus.on("distribution-blocked", () => {
+  const offDistributionBlocked = eventBus.on("distribution-blocked", () => {
     if (!active || stopped || executor.busy || executor.queueLength) return;
     distribute(false, true).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } }));
   });
@@ -294,7 +293,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if(logout&&!disconnectError) try { await client.logout(); } catch {}
       bridge.close();await prefetch.close();
       await Promise.allSettled([strategy.save(),memory.save(),archive.save(),distribution.persist()]);
-      await debugServer?.stop();offIdle();offTacIdle();offFailure();offActionWarning();offWorkareaBlocked();offActionRetry();offAction();offHint();offDeath();offSnapshot?.();offDistributionError();offDistributionSuccess();eventBus.emit("stopped");
+      await debugServer?.stop();offIdle();offTacIdle();offFailure();offActionWarning();offDistributionBlocked();offActionRetry();offAction();offHint();offDeath();offSnapshot?.();offDistributionError();offDistributionSuccess();eventBus.emit("stopped");
       if(disconnectError) throw disconnectError;
     }
   };

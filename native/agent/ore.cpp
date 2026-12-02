@@ -24,7 +24,7 @@ bool Engine::harvestOre(P ore){
   // ore, while approach() accepts a close but occluded position.
   auto first=status();P origin=point(first["pos"]);int cuts=0;std::set<P> tried;
   progress("ore_candidate",{{"pos",jp(ore)},{"sameLevel",std::abs(ore[1]-origin[1])<=2}});
-  bool triedVertical=false,approached=false;
+  bool triedVertical=false,approached=false,triedAccess=false;
   const auto oreName=name(block(ore,true));
   std::string drop=oreName.rfind("deepslate_",0)==0?oreName.substr(10):oreName;
   static const std::map<std::string,std::string> drops={
@@ -114,6 +114,10 @@ bool Engine::harvestOre(P ore){
           }
         }
         if(repaired)continue;
+      }
+      if(!onScaffold&&!triedAccess&&distance(feet,ore)>2.8){
+        triedAccess=true;
+        if(openResourceAccess(ore))continue;
       }
       // Only a short access cut near the current walking level. Never open
       // a blind shaft, remove our support, or tunnel through a protected base.

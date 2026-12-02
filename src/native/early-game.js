@@ -52,7 +52,7 @@ export function isCovered(snapshot) {
 
 // Inventory is authoritative for prerequisites, including after death or
 // tool breakage. The long-term progress ledger is intentionally independent.
-export function selectEarlyGameWork(snapshot, nativeState, failedActions = new Set()) {
+export function selectEarlyGameWork(snapshot, nativeState, failedActions = new Set(), skipAction = () => false) {
   const { status, inventory } = snapshot;
   if (!status?.ready || !status.alive || !inventory || !Array.isArray(status.pos)) return null;
   if (status.in_water || status.submerged || status.in_lava || status.on_fire) return null;
@@ -78,8 +78,9 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const mine = (types, targetCount, exploreSteps) => ({
     type: "mine_vein", params: { types, targetCount, radius: 9, exploreSteps, localSearch: true }
   });
+  const blocked = action => failedActions.has(JSON.stringify(action)) || skipAction(action);
   const choose = (title, ...actions) => {
-    const action = actions.find(item => !failedActions.has(JSON.stringify(item)));
+    const action = actions.find(item => !blocked(item));
     return action ? { title, actions: [action] } : null;
   };
   const direction = snapshot.spatial?.columns?.find(column => column.known && column.walkable)?.direction;
@@ -104,10 +105,10 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     const deficit = rawLogDeficit(plan);
     if (!deficit) return null;
     const action = topUpWood(Math.max(3, logs + deficit), exploreSteps);
-    return failedActions.has(JSON.stringify(action)) ? null : action;
+    return blocked(action) ? null : action;
   };
   const woodGatherTask = (exploreSteps = 4) => woodGatherTaskFor(woodPlan, exploreSteps);
-  const failedWorkshop = plan => workshopCraft(plan).some(action => failedActions.has(JSON.stringify(action)));
+  const failedWorkshop = plan => workshopCraft(plan).some(blocked);
 
   if (tier >= 2) {
     if (openAtNight) return choose("夜间转入地下作业", ...stairs("staircase_down", 4));

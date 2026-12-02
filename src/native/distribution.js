@@ -30,18 +30,32 @@ export const SCRIPT_CATALOG = {
   staircase_up: { direction: "x", steps: 8, note: "指定最终高度时填 targetY，到达即停" }, staircase_down: { direction: "x", steps: 8, note: "指定最终高度时填 targetY，到达即停" },
   move_to: { target: [0, 64, 0], construct: false }, route_navigate: { to: "家", construct: false },
   navigation_recover: { target: [0, 64, 0] }, bridge_to: { target: [0, 64, 0], material: "cobblestone" },
-  pillar: { height: 3, material: "cobblestone" }, place: { item: "furnace", pos: [0, 64, 0] }, build_workarea: { direction: "z", name: "家" },
-  build_base: { name: "临时基地", material: "cobblestone", width: 5, depth: 5, wallHeight: 3 },
-  build_house: { name: "小家", material: "cobblestone", width: 7, depth: 7, wallHeight: 3, style: "cottage", note: "C++断点施工：窗洞、可选玻璃窗、屋脊；材料不足只警告并保留现场" },
+  pillar: { height: 3, material: "cobblestone" }, place: { item: "torch", pos: [0, 64, 0], note: "临时工作台和熔炉使用 workshop 自动回收与回填" },
   workshop: { mode: "craft|smelt|store|take", items: [{ item: "stick", count: 8 }] },
   discard_items: { items: [{ item: "cobbled_deepslate", count: 64 }] },
   craft: { item: "crafting_table", count: 1 }, equip: { item: "iron_sword", slot: "hand" },
   mark_anchor: { name: "矿洞入口" }, maintain: { home: "家" }, inspect_state: {},
   chat: { message: "不超过100字符，不以斜线开头" }
 };
+const RETIRED_BUILD_SCRIPTS = new Set(["build_workarea", "build_base", "build_house"]);
+const containsRetiredWork = task => Array.isArray(task?.actions)
+  && task.actions.some(action => RETIRED_BUILD_SCRIPTS.has(action?.type));
+const RESOURCE_SEARCHES = new Set(["mine_vein", "chop_tree", "gather_resources"]);
+
+// A new count or search radius still targets the same nearby resources.
+// Stop replaying exhausted searches until the bot moves or the cooldown ends.
+function resourceSearchKey(action) {
+  if (!RESOURCE_SEARCHES.has(action?.type)) return null;
+  const params = action.params || {};
+  const targets = action.type === "gather_resources"
+    ? (Array.isArray(params.targets) ? params.targets.map(target => target?.item) : [])
+    : params.types;
+  return JSON.stringify([action.type, Array.isArray(targets) ? [...new Set(targets)].sort() : []]);
+}
+
 export function normalizeNativePlan(raw) {
   if (!raw || !Array.isArray(raw.tasks)) throw new Error("Distribution 必须返回 tasks 数组");
-  const tasks = raw.tasks.slice(0, 8).map((task, i) => {
+  const tasks = raw.tasks.filter(task => !containsRetiredWork(task)).slice(0, 8).map((task, i) => {
     if (!Array.isArray(task.actions) || task.actions.length < 1 || task.actions.length > 16) throw new Error("每个任务需含1到16个完整脚本");
     const actions = task.actions.map(action => {
       if (!Object.hasOwn(SCRIPT_CATALOG, action.type)) throw new Error(`仅允许 C++ 自动化脚本，拒绝 ${action.type}`);
@@ -54,11 +68,13 @@ export function normalizeNativePlan(raw) {
 }
 export class NativeDistribution {
   constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", isChatEnabled = () => false, earlyGame = false }) {
-    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.workareaRetryAt = 0;this.workareaLastCompleted = null;this.workareaFailureKey = null;this.workareaFailureCount = 0;this.workareaBlocked = null;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.lastNavigationRecovery = null;this.saving = Promise.resolve();
+    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.lastNavigationRecovery = null;this.saving = Promise.resolve();
     // Emergency scripts borrow the executor, but never own the ordinary
     // work continuation. Keep the interrupted resource job across restarts.
     this.earlyGame = earlyGame;
     this.localFailures = new Map();
+    this.exhaustedResourceSearches = new Map();
+    this.observedStatus = null;
     let activeLocalAction = null;
     const emergency = data => ["tac", "death-recovery"].includes(data.source);
     const rememberLocalFailure = data => {
@@ -88,25 +104,22 @@ export class NativeDistribution {
     });
     this.events.on("action-warning", data => {
       if (emergency(data)) return;
-      if (["work_incomplete", "workarea_incomplete", "base_incomplete"].includes(data.warning?.code) && data.task) {
-        const completed = Number(data.warning.result?.completed ?? data.warning.completed);
-        if (data.warning.code === "workarea_incomplete" && Number.isFinite(completed)) {
-          const key = JSON.stringify(data.action?.params || {});
-          if (key === this.workareaFailureKey && completed === this.workareaLastCompleted) this.workareaFailureCount++;
-          else { this.workareaFailureKey = key; this.workareaFailureCount = 1; }
-          this.workareaRetryAt = Date.now() + 15000;
-          this.workareaLastCompleted = completed;
-          if (this.workareaFailureCount >= 2) {
-            this.workareaBlocked = { key, completed, checked: false, at: Date.now() };
-            this.continuingTask = null; this.resumeExact = false;
-            this.lastFailure = { action: data.action, task: data.task, taskId: data.taskId, error: { code: "workarea_stalled", message: "同一工作区在相同进度连续失败，已停止重复施工", details: { completed } }, warning: true, at: Date.now() };
-            this.events.emit("distribution-blocked", { reason: "workarea_stalled", action: data.action, completed });
-            this.persist(); return;
-          }
-        }
+      if (data.warning?.code === "work_incomplete" && data.task) {
         this.lastFailure = null; this.continuingTask = { ...data.task, actions: [data.action] }; this.resumeExact = true;
       } else {
         const warning = data.warning || {}, key = JSON.stringify([data.action?.type || null, data.action?.params || {}, warning.code || "warning"]);
+        const resourceKey = resourceSearchKey(data.action);
+        const status = this.observedStatus;
+        const details = warning.details || warning.result?.details;
+        const position = details?.pos || status?.pos;
+        const blockedSearch = warning.code === "resource_unavailable" ||
+          (warning.code === "survey_target_unmet" && !Object.values(warning.result?.gained || {}).some(count => count > 0));
+        const madeProgress = details?.mined > 0 ||
+          Object.values(warning.result?.gained || {}).some(count => count > 0);
+        if (resourceKey && blockedSearch &&
+            !madeProgress && Array.isArray(position)) {
+          this.exhaustedResourceSearches.set(resourceKey, { center: position, dimension: status?.dimension, until: Date.now() + 45000 });
+        }
         if (key === this.warningFailureKey) this.warningFailureCount++; else { this.warningFailureKey = key; this.warningFailureCount = 1; }
         this.warningRetryAt = Date.now() + 15000;
         this.resumeExact = false;
@@ -159,17 +172,36 @@ export class NativeDistribution {
   }
   async load() {
     if (!this.filePath) return this;
-    try { const data = JSON.parse(await readFile(this.filePath, "utf8"));this.currentPlan=data.currentPlan||null;this.continuingTask=data.continuingTask||null;this.continuationProgress=data.continuationProgress||null;this.lastFailure=data.lastFailure||null;this.workareaRetryAt=Number(data.workareaRetryAt)||0;this.workareaLastCompleted=Number.isFinite(data.workareaLastCompleted)?data.workareaLastCompleted:null;this.workareaFailureKey=data.workareaFailureKey||null;this.workareaFailureCount=Number(data.workareaFailureCount)||0;this.workareaBlocked=data.workareaBlocked||null;this.warningRetryAt=Number(data.warningRetryAt)||0;this.warningFailureKey=data.warningFailureKey||null;this.warningFailureCount=Number(data.warningFailureCount)||0;this.warningBlocked=data.warningBlocked||null;if(this.continuingTask?.actions?.[0]?.type==="build_workarea"&&this.workareaLastCompleted!==null&&this.workareaRetryAt<Date.now())this.workareaFailureCount=Math.max(1,this.workareaFailureCount);this.resumeExact=Boolean(data.resumeExact)&&!this.lastFailure; }
+    try {
+      const data = JSON.parse(await readFile(this.filePath, "utf8"));
+      this.currentPlan = data.currentPlan ? {
+        ...data.currentPlan,
+        tasks: (data.currentPlan.tasks || []).filter(task => !containsRetiredWork(task))
+      } : null;
+      const retired = containsRetiredWork(data.continuingTask)
+        || RETIRED_BUILD_SCRIPTS.has(data.lastFailure?.action?.type)
+        || containsRetiredWork(data.lastFailure?.task);
+      if (!retired) {
+        this.continuingTask = data.continuingTask || null;
+        this.continuationProgress = data.continuationProgress || null;
+        this.lastFailure = data.lastFailure || null;
+        this.warningRetryAt = Number(data.warningRetryAt) || 0;
+        this.warningFailureKey = data.warningFailureKey || null;
+        this.warningFailureCount = Number(data.warningFailureCount) || 0;
+        this.warningBlocked = data.warningBlocked || null;
+        this.resumeExact = Boolean(data.resumeExact) && !this.lastFailure;
+      }
+    }
     catch(error){if(error.code!=="ENOENT")throw error;}
     return this;
   }
   persist() {
     if(!this.filePath)return Promise.resolve();
-    const payload=JSON.stringify({version:1,currentPlan:this.currentPlan,continuingTask:this.continuingTask,continuationProgress:this.continuationProgress,lastFailure:this.lastFailure,resumeExact:this.resumeExact,workareaRetryAt:this.workareaRetryAt,workareaLastCompleted:this.workareaLastCompleted,workareaFailureKey:this.workareaFailureKey,workareaFailureCount:this.workareaFailureCount,workareaBlocked:this.workareaBlocked,warningRetryAt:this.warningRetryAt,warningFailureKey:this.warningFailureKey,warningFailureCount:this.warningFailureCount,warningBlocked:this.warningBlocked,updatedAt:Date.now()});
+    const payload=JSON.stringify({version:1,currentPlan:this.currentPlan,continuingTask:this.continuingTask,continuationProgress:this.continuationProgress,lastFailure:this.lastFailure,resumeExact:this.resumeExact,warningRetryAt:this.warningRetryAt,warningFailureKey:this.warningFailureKey,warningFailureCount:this.warningFailureCount,warningBlocked:this.warningBlocked,updatedAt:Date.now()});
     this.saving=this.saving.catch(()=>{}).then(async()=>{await mkdir(path.dirname(this.filePath),{recursive:true});const temp=`${this.filePath}.tmp`;await writeFile(temp,payload,"utf8");await rename(temp,this.filePath);});
     return this.saving;
   }
-  addDebugHint(text) { const hint = { text: String(text || "").trim(), at: Date.now() };if (!hint.text) return null;this.workareaBlocked=null;this.workareaFailureCount=0;this.workareaFailureKey=null;this.workareaRetryAt=0;this.warningBlocked=null;this.warningFailureCount=0;this.warningFailureKey=null;this.warningRetryAt=0;this.debugHints.push(hint);this.debugHints = this.debugHints.slice(-30);this.events.emit("debug-hint", hint);return hint; }
+  addDebugHint(text) { const hint = { text: String(text || "").trim(), at: Date.now() };if (!hint.text) return null;this.warningBlocked=null;this.warningFailureCount=0;this.warningFailureKey=null;this.warningRetryAt=0;this.debugHints.push(hint);this.debugHints = this.debugHints.slice(-30);this.events.emit("debug-hint", hint);return hint; }
   replanAfterFailure(failure) {
     const action = failure?.action || {};
     const target = action.params?.target || action.params?.pos;
@@ -183,6 +215,17 @@ export class NativeDistribution {
   }
   async replan(snapshot, { strategicPlan, execution, nativeState, queuedTasks = [], nextTask = false, repair = false } = {}) {
     const status = snapshot?.status || {};
+    this.observedStatus = status;
+    const now = Date.now();
+    for (const [key, search] of this.exhaustedResourceSearches) {
+      if (search.until <= now) this.exhaustedResourceSearches.delete(key);
+    }
+    const avoidExhaustedSearch = action => {
+      const exhausted = this.exhaustedResourceSearches.get(resourceSearchKey(action));
+      return exhausted && Date.now() < exhausted.until
+        && status.dimension === exhausted.dimension && Array.isArray(status.pos)
+        && Math.hypot(...status.pos.map((value, axis) => value - exhausted.center[axis])) <= 8;
+    };
     if (distributionSafetyHold(status)) {
       return { tasks: [], rationale: "角色当前由生存或重生流程接管，等待可执行状态", noThink: true };
     }
@@ -268,16 +311,10 @@ export class NativeDistribution {
         return plan;
       }
     }
-    if (healingDeferred && this.workareaBlocked?.checked) {
-      this.workareaBlocked = null;
-      this.workareaFailureCount = 0;
-      this.workareaFailureKey = null;
-      this.workareaRetryAt = 0;
-      if (this.lastFailure?.error?.code === "workarea_stalled") this.lastFailure = null;
-    }
-    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation && !this.warningBlocked) {
+    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation &&
+        (!this.warningBlocked || this.warningBlocked.code === "resource_unavailable")) {
       for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
-      const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
+      const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()), avoidExhaustedSearch);
       if (task) {
         const plan = normalizeNativePlan({ rationale: task.title, priorities: [task.title], tasks: [{ ...task, id: "early-game" }] });
         plan.localPolicy = true;
@@ -296,10 +333,6 @@ export class NativeDistribution {
         this.warningBlocked.environmentKey ||= currentEnvironment;
       }
     }
-    if (["build_workarea", "build_base"].includes(this.continuingTask?.actions?.[0]?.type) && this.workareaRetryAt > Date.now()) {
-      return { planId: `hold-${this.continuingTask.id}`, rationale: "工作区施工暂时无新进展，等待环境变化后继续原位置", tasks: [], createdAt: Date.now(), noThink: true };
-    }
-    if (this.workareaBlocked?.checked) return { planId: `hold-workarea-${this.workareaBlocked.completed}`, rationale: "相同工作区方案已失败，已停止自动重复；等待新策略或人工提示", tasks: [], createdAt: Date.now(), noThink: true };
     this.lastRunAt = Date.now();
     this.running = (async () => {
       const resumeAfterProtection = healingDeferred && this.lastFailure?.error?.code === "survival_priority"
@@ -314,6 +347,7 @@ export class NativeDistribution {
       if (healingDeferred && snapshot.status.on_ground && !this.resumeExact
           && !(snapshot.inventory?.items || []).some(item => /_(log|stem|planks|pickaxe)$/.test(item.name))
           && Object.entries(snapshot.blocks?.blocks || {}).some(([name, block]) => /_log$/.test(name) && block.dist <= 12)
+          && !avoidExhaustedSearch({ type: "chop_tree" })
           && !(this.lastFailure?.action?.type === "chop_tree" && this.lastFailure.error?.code !== "survival_priority")) {
         const plan = normalizeNativePlan({
           rationale: "回血条件不足，按开局流程就近采木",
@@ -348,6 +382,11 @@ export class NativeDistribution {
         if (!this.isChatEnabled()) for (const task of raw.tasks || []) task.actions = (task.actions || []).filter(action => action.type !== "chat");
         if (!this.isChatEnabled()) raw.tasks = (raw.tasks || []).filter(task => task.actions?.length);
         const plan = normalizeNativePlan(raw);
+        const remainingTasks = plan.tasks.filter(task => !task.actions.some(avoidExhaustedSearch));
+        if (remainingTasks.length < plan.tasks.length) {
+          plan.tasks = remainingTasks;
+          plan.rationale += " 附近同类资源刚搜索过，请更换区域或安排其他工作。";
+        }
         const priorMining = this.continuingTask?.actions?.[0];
         const laneId = priorMining?.params?.laneId || priorMining?.params?.anchor || "1";
         const checkpoint = this.continuationProgress;
@@ -391,7 +430,6 @@ export class NativeDistribution {
           }
           plan.rationale = "向上优先沿有支撑的地形开挖，不为垫脚任务另采石料";
         }
-        const forbidden = new Set(context.control.forbiddenActions);
         const stalledWarning = this.warningBlocked;
         if (stalledWarning) {
           const repeatsFailure = action => JSON.stringify([action.type, action.params || {}, stalledWarning.code]) === stalledWarning.key;
@@ -401,22 +439,6 @@ export class NativeDistribution {
             plan.rationale += " 已拦截相同失败动作及依赖它的后续步骤。";
             this.warningRetryAt = Date.now() + 15000;
           }
-        }
-        if (forbidden.size) {
-          const before = plan.tasks.length;
-          plan.tasks = plan.tasks.map(task => ({ ...task, actions: task.actions.filter(action => !forbidden.has(action.type)) })).filter(task => task.actions.length);
-          if (before !== plan.tasks.length) {
-            plan.rationale = `${plan.rationale} 当前采矿任务不另开基地，已由本地调度器过滤。`;
-            this.debugHints.push({ text: "当前采矿阶段继续原矿道，普通石料可清理，矿物应存入补给箱；装备资源齐备后允许进入扩建阶段。", at: Date.now() });
-          }
-        }
-        if (this.workareaBlocked) {
-          const repeated = plan.tasks.some(task => task.actions.some(action => JSON.stringify(action.params || {}) === this.workareaBlocked.key && action.type === "build_workarea"));
-          if (repeated) {
-            const hold = { planId: `hold-workarea-${this.workareaBlocked.completed}`, rationale: "同一工作区已连续失败，拒绝再次重复该参数", tasks: [], createdAt: Date.now(), noThink: true };
-            this.workareaBlocked.checked = true; this.currentPlan = hold; this.events.emit("distribution-output", { raw: hold, plan: hold, context, blocked: true }); await this.persist(); measuredSuccess = true; return hold;
-          }
-          this.workareaBlocked = null; this.workareaFailureCount = 0; this.workareaFailureKey = null; this.lastFailure = null;
         }
         this.modelBlocked = null;this.currentPlan = plan;this.events.emit("distribution-output", { raw, plan, context });await this.persist();measuredSuccess=true;return plan;
       } catch (error) { if (/^llm_budget_/.test(error.code || "")) this.modelBlocked={code:error.code,message:error.message,retryAt:Date.now()+30000};measuredError=error;this.events.emit("distribution-error", { error, context: { layer: "distribution", taskContinuity: { mode: continuityMode, activeTask: compactDistributionPlan({ tasks: activeTask ? [activeTask] : [] })?.tasks[0] || null } } });throw error; }

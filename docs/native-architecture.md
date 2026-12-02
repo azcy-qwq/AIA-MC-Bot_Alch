@@ -20,9 +20,21 @@
 
 `staircase_up` / `staircase_down` 在 `native/agent/navigation.cpp` 检查净空和支撑。独立阶梯任务优先尝试接入 12 格内同高度、同维度的已记录台阶，支持双向复用。提供 `targetY` 时到达指定高度即停。`bridge_to` 和 `pillar` 在材料与空间核实后放置并复查。
 
-`native/agent/construction.cpp` 实现地下工作区和地面建筑。`build_workarea` 从可站立洞口开凿 5×5、两格高的工作区，家具靠边，中央留通路。`build_base` 和 `build_house` 预检场地、材料与出入口，按楼板、墙体、屋顶和家具分阶段施工。脚本按同名建筑的记录继续施工，最后实际走出建筑。施工日志记录坐标和阶段。
+通用房屋和工作区施工已移除。Distribution 会从新计划与旧持久化队列中删除含 `build_workarea`、`build_base` 或 `build_house` 的任务。旧 `workareas` 坐标继续用于保护设施和查找容器。搭路、垫柱和阶梯仍由导航维护。
 
-`workshop` 在 `native/agent/workshop.cpp` 负责合成、熔炼、储存与取物。合成先在库存副本中推演配方 DAG，熔炼检查输入、燃料和输出槽，并通过炉子坐标与已保存批次接续。临时工作台和熔炉优先用现成空位。必须开槽时先写入 `temporaryFacilities`，记录原方块和坐标。使用完成、设施收回后优先用原材料回填，也可用圆石等现有材料恢复墙面。清理失败时保留这份记录，接下来的普通任务在附近会再次核对并补填。
+`workshop` 在 `native/agent/workshop.cpp` 负责合成、熔炼、储存与取物。合成先在库存副本中推演配方 DAG，熔炼按炉子坐标接续已保存批次。临时设施优先使用现成空位。需要开槽时，先把原方块和坐标写入 `temporaryFacilities`，挖开后核对补料再放设施。若放置失败，脚本会尝试就地恢复。拆除前核对材料和熔炉槽位，拆除后优先以原材料或现有普通方块回填。回填失败时保留账本。下一项普通工作从附近开始时，先重试仍空着的槽位。
+
+## 资源不可达与现场排错
+
+`work.cpp` 在开始采集前检查实时位置。水中或未落地时，普通采集返回 `resource_unsafe_position`，鱼骨返回 `stopReason: danger`。岩浆和着火交给 Tac，继续沿用 `survival_priority`。
+
+`navigation.cpp` 的 `approach` 先试候选落脚点。近处仍不可达时，由 `openResourceAccess` 预检最多四格的同层通道，从起点逐格重验再走。只在有实体地基时填浅缺口，地下可以少量挖开天然障碍，地表采集仅搭路。液体、坠落方块、未知边界、矿物和受保护设施会限制开道。目标失败后，采集脚本尝试别的候选点，或在有界探索结束后返回原因。
+
+- `approach_alternative` 记录失败的落脚点与原因。`resource_access` 记录尝试修通的起点、目标与格数。
+- `resource_unavailable` 带有候选失败或采集进展。零进展时，Distribution 对同一小区域内的同类搜索短暂去重，改目标数量或半径仍视作同类工作。
+- `facility_pickup_pending` 表示设施掉落尚未确认入包，墙面的回填仍可继续。`facility_cleanup_pending` 记录清理失败原因，`facility_backfill_pending` 指出附近仍有一个待恢复的空槽。
+
+## 生存脚本
 
 `jump_attack` 在 `native/agent/combat.cpp` 使用公开 `/control` 的 jump/hit 参数；跳起后刷新目标和自身位置，按目标身体高度重算角度，并在 hit 同一请求中携带 yaw/pitch，避免使用起跳前的旧视线。近距站位只走已验证地面，不启动追击寻路。`hits[].entity` 只证明攻击包选中了谁，确认掉血单独记录；是否造成伤害或暴击仍由服务端决定。目标离开视野正常结束，墙体及双方位置未变时不重复触发同一隔墙战斗。相关几何与回包写入 `data/native-state.json` 的 combat 和本地运行日志，不加入 Distribution 常规上下文。`survive` 负责水桶/上岸、逃离和必要时封闭掩体恢复；`recover_loot` 会在重生后查看死亡坐标附近公开掉落实体并重装可用装备。锚点、路线、工作区和待处理死亡信息写入 `data/native-state.json`。被 Tac 中断时，采集脚本按背包现状恢复；中断的逐级施工脚本不会从起点盲目重跑。
 
