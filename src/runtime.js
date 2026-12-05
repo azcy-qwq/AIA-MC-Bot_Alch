@@ -10,6 +10,7 @@ import { NativeExecutor } from "./native/executor.js";
 import { NativeDistribution } from "./native/distribution.js";
 import { TacController } from "./tac/tac-controller.js";
 import { NativeTacResponder } from "./tac/native-responder.js";
+import { isRangedCombatant } from "./tac/combat-target.js";
 import { DebugStore } from "./debug/debug-store.js";
 import { DebugServer } from "./debug/debug-server.js";
 import { ReflectionEngine } from "./reflection/reflection-engine.js";
@@ -66,7 +67,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onOperator: input => runtime.operatorCommand(input), onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
-  let manual = false, operatorBusy = false;
+  let manual = false, operatorBusy = false, replacingWork = false;
   const setManual = value => { manual = value; distribution.operatorManual = value; debugStore.state.operatorManual = value; };
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
   const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !manual && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
@@ -248,14 +249,31 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         executor.nativeState = outcome.state;
       }).catch(error => eventBus.emit("runtime-warning", { type: "death-record", error: { message: error.message, code: error.code } }));
       eventBus.emit("death", event);
-    } else if (event.type === "hurt" && !tacBusy) {
-      const status = worldModel.latest.status, attacker = event.source_entity?.id || event.likely_attacker?.id || event.likely_attacker?.entity_id;
-      const entity = worldModel.latest.entities?.find(e => e.id === attacker);
-      if (entity && status && Math.hypot(...status.pos.map((n, i) => n - entity.pos[i])) <= 4) onTac({ urgent: true, kind: "combat", params: { entity_id: entity.id, confirmed_attacker: true } });
+    } else if (event.type === "hurt" && nativeTac && !tacResponder.busy) {
+      const { status, entities } = worldModel.latest;
+      const attacker = event.source_entity?.id ?? event.source_entity?.entity_id;
+      // Older servers sometimes report only the nearest hostile. That guess
+      // must never interrupt an operator's order after environmental damage.
+      const target = attacker ?? (manual ? null : event.likely_attacker?.id ?? event.likely_attacker?.entity_id);
+      const entity = entities.find(e => e.id === target);
+      if (!status?.alive || !status.ready || !Array.isArray(status.pos) || !Array.isArray(entity?.pos)) return;
+      if (entity.visible === false || entity.line_of_sight === false || entity.has_line_of_sight === false) return;
+      const distance = Math.hypot(...status.pos.map((n, i) => n - entity.pos[i]));
+      if (Math.abs(status.pos[1] - entity.pos[1]) < 1.8 && distance <= (isRangedCombatant(entity) ? 12 : 4.8))
+        tacResponder.submit({ urgent: true, kind: "combat", params: { entity_id: entity.id, confirmed_attacker: attacker != null } });
     }
   });
-  const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped&&!manual&&!deathEvent&&!deathRecovery,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
-  const onTac = decision => tacResponder.submit(decision);
+  const tacResponder = new NativeTacResponder({
+    executor, events: eventBus,
+    canRun: () => active && !stopped && !replacingWork && !deathEvent && !deathRecovery,
+    isAlive: () => Boolean(worldModel.latest.status?.alive),
+    holdOnFailure: () => !manual,
+    onBusy: value => { tacBusy = value; },
+    onDecision: () => { distributionFailureEpoch++; prefetch.invalidate("tac-priority"); }
+  });
+  const onTac = decision => {
+    if (!manual) return tacResponder.submit(decision);
+  };
   const recoverPendingDeath = snapshot => {
     const savedDeath = executor.nativeState?.death;
     const apiDeath = snapshot.status?.last_death;
@@ -313,6 +331,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         if (!order && (mode !== "control" || typeof text !== "string" || !text.trim() || text.length > 4000))
           throw new Error("接管指令无效");
         setManual(true);
+        replacingWork = true;
         strategy.operatorRevision++;
         distributionFailureEpoch++;
         prefetch.invalidate("人工接管");
@@ -321,6 +340,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         await Promise.all([executor.interrupt(), distribution.persist()]);
         await Promise.all([tacResponder.running, deathRecovery]);
         executor.cancelPending();
+        tacResponder.resetProtection();
         tacBusy = false;
         if (stopped) throw new Error("Bot 已停止");
         const result = order || await interpret();
@@ -340,6 +360,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         executor.resume();
         return { ok: true, ...result, model: config.llm.model, manual };
       } finally {
+        replacingWork = false;
         operatorBusy = false;
       }
     },
@@ -370,6 +391,11 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
             lastStrategicPhase = phase;
             strategy.replan(snapshot, { force: true, distribution: distribution.currentPlan }).catch(error => eventBus.emit("strategic-error", { error }));
           }
+        }
+        if (alive && manual && deathEvent) {
+          const recorded = deathEvent;
+          await deathInterrupt;
+          if (manual && deathEvent === recorded && worldModel.latest.status?.alive) deathEvent = null;
         }
         if (alive && (!wasAlive || deathEvent)) recoverPendingDeath(snapshot);
         wasAlive=alive;

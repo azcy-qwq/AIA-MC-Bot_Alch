@@ -1,10 +1,16 @@
 // Serialize priorities chosen by C++. This layer does not decide game tactics.
 export class NativeTacResponder {
-  constructor({executor,events,canRun=()=>true,isAlive=()=>true,onBusy=()=>{},onDecision=()=>{}}) {
-    Object.assign(this,{executor,events,canRun,isAlive,onBusy,onDecision});
+  constructor({executor,events,canRun=()=>true,isAlive=()=>true,holdOnFailure=()=>true,onBusy=()=>{},onDecision=()=>{}}) {
+    Object.assign(this,{executor,events,canRun,isAlive,holdOnFailure,onBusy,onDecision});
     this.busy=false;this.current=null;this.pending=null;this.preempting=null;this.running=null;this.awaitingSafe=false;this.completedKey=null;this.unresolved=null;this.shoreRetryAt=0;
   }
   priority(decision) {return Number(decision?.priority)||(decision?.kind==="combat"?30:80);}
+  resetProtection() {
+    this.awaitingSafe=false;
+    this.unresolved=null;
+    this.completedKey=null;
+    this.shoreRetryAt=0;
+  }
   decisionKey(decision) {
     const kind=String(decision?.kind||"");
     return `${kind}:${kind==="combat"?decision?.params?.entity_id??"":""}`;
@@ -73,6 +79,7 @@ export class NativeTacResponder {
         this.current=this.pending;this.pending=null;
       }
     })().catch(error=>{this.awaitingSafe=true;this.events.emit("runtime-warning",{type:"tac",error:{message:error.message,code:error.code}});}).finally(()=>{
+      if(!this.holdOnFailure())this.resetProtection();
       this.current=null;this.pending=null;this.preempting=null;this.busy=false;this.onBusy(this.awaitingSafe);
       if(!this.awaitingSafe&&this.canRun()&&this.isAlive()){this.executor.resume();this.events.emit("tac-idle",{});}
     });

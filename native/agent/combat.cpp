@@ -81,7 +81,10 @@ J Engine::combat(const J& p){
   auto finish=[&](std::string why){api("posture",J::object());J last={{"at",wallms()},{"entityId",enemy.is_object()?enemy.value("id",requested):requested},{"name",enemy.is_object()?name(enemy):std::string()},{"botPos",s["pos"]},{"targetPos",enemy.is_object()?enemy.value("pos",J()):J()},{"stopReason",why},{"hitsAttempted",hits},{"targetPackets",packets},{"damageConfirmed",damage}};state["combat"]["last"]=last;save();progress("combat_finished",last);return last;};
   J observedEnemies=J::array();double peakHealth=s.value("health",20.0);std::string sightKey;bool sightKnown=false,sightBlocked=false;
   auto readTarget=[&](){
-    auto found=api("getEntities",{{"radius",16},{"types",hunting?J::array({"hostile","cow","mooshroom","horse","donkey","mule"}):J::array({"hostile"})}});
+    J query={{"radius",16}};
+    if(hunting)query["types"]={"hostile","cow","mooshroom","horse","donkey","mule"};
+    else if(requested<0||!p.value("confirmed_attacker",false))query["types"]={"hostile"};
+    auto found=api("getEntities",query);
     observedEnemies=found.value("entities",J::array());
     for(const auto& e:observedEnemies){
       if((requested>=0&&e.value("id",-1)!=requested)||(enemy.is_object()&&e.value("id",-1)!=enemy.value("id",-2)))continue;

@@ -37,6 +37,16 @@ test('a failed rescue cannot resume work until C++ explicitly confirms safe grou
   f.responder.submit({urgent:false});f.responder.submit({urgent:false,safe:false});assert.equal(f.calls.some(c=>c[0]==='resume'),false);
   f.responder.submit({urgent:false,safe:true});f.responder.submit({urgent:false,safe:true});assert.equal(f.calls.filter(c=>c[0]==='resume').length,1);
 });
+test('a failed manual retaliation releases the operator queue immediately',async()=>{
+  const f=fixture();
+  f.responder.holdOnFailure=()=>false;
+  const done=f.responder.submit({urgent:true,kind:'combat',params:{entity_id:7,confirmed_attacker:true}});
+  await tick();
+  f.finish({error:{code:'interrupted'}});
+  await done;
+  assert.equal(f.responder.awaitingSafe,false);
+  assert.deepEqual(f.calls.at(-1),['resume']);
+});
 test('after a failed protection, the next same-priority native danger can retry it',async()=>{
   const f=fixture(),danger={urgent:true,kind:'surrounded',priority:75,params:{kind:'surrounded'}};
   const first=f.responder.submit(danger);await tick();f.finish({error:{code:'network_error'}});await first;

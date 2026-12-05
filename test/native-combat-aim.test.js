@@ -11,7 +11,7 @@ async function scenario(api,run,saved={}){
   const b=new NativeBridge({api,stateFile,executable:process.env.NATIVE_TEST_EXE});
   try{await run(b);}finally{b.close();await rm(dir,{recursive:true,force:true});}
 }
-function world({name='spider',height=.9,width=1.4,killAfter=1,latency=0,moveOnJump=0,vanishOnJump=false,health=false,wall=false,miss=false,isDay=false}={}){
+function world({name='spider',type='hostile',height=.9,width=1.4,killAfter=1,latency=0,moveOnJump=0,vanishOnJump=false,health=false,wall=false,miss=false,isDay=false}={}){
   let now=0,jumpAt=-10000,pos=[.5,64,.5],target=[2.7,64,.5],yaw=0,pitch=0,held='iron_sword',shield=false,alive=true,landed=true;
   let hits=0,attempts=0;const controls=[],postures=[],samples=[];
   const advance=ms=>{now+=ms;const t=(now-jumpAt)/650;landed=t>=1||t<0;pos=[pos[0],64+(landed?0:4*1.2*t*(1-t)),pos[2]];};
@@ -26,7 +26,7 @@ function world({name='spider',height=.9,width=1.4,killAfter=1,latency=0,moveOnJu
     advance(latency/2);let result;
     if(url==='/status'){if(!landed)advance(50);result=status();}
     else if(url==='/inventory')result={items:[{name:'iron_sword',count:1,slot:36}],offhand:{name:'shield',count:1,slot:45},empty_slots:34};
-    else if(url==='/get_entities')result={entities:alive?[{id:7,name,type:'hostile',pos:[...target],dist:Math.hypot(...target.map((v,i)=>v-pos[i])),...(health?{health:Math.max(0,(killAfter-hits)*6)}:{})}]:[]};
+    else if(url==='/get_entities')result={entities:alive&&(!body.types?.length||body.types.includes(type)||body.types.includes(name))?[{id:7,name,type,pos:[...target],dist:Math.hypot(...target.map((v,i)=>v-pos[i])),...(health?{health:Math.max(0,(killAfter-hits)*6)}:{})}]:[]};
     else if(url==='/get_block')result={name:body.pos[1]<64?'stone':wall&&body.pos[0]===1&&[64,65].includes(body.pos[1])?'stone':'air'};
     else if(url==='/posture'){postures.push(body);shield=body.shield===true;result={};}
     else if(url==='/equip'){assert.equal(body.slot,'hand');held=body.item;result={};}
@@ -55,6 +55,16 @@ for(const [label,options] of [['spider at current height',{}],['cave spider',{na
 });
 test('missing health does not stop a three-hit target as two unconfirmed misses',async()=>{
   const w=world({killAfter:3});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(w.hits,3);assert.equal(out.result.targetPackets,3);assert.equal(out.result.damageConfirmed,0);});
+});
+test('a player is targeted only when identified as the attacker',async()=>{
+  const w=world({name:'OtherPlayer',type:'player'});
+  await scenario(w.api,async b=>{
+    await b.run('jump_attack',{entity_id:7}).promise;
+    await b.run('jump_attack',{entity_id:9,confirmed_attacker:true}).promise;
+    assert.equal(w.attempts,0);
+    const result=await b.run('jump_attack',{entity_id:7,confirmed_attacker:true}).promise;
+    assert.equal(result.result.targetPackets,1);
+  });
 });
 test('reported health decreases count as damage separately from attack packets',async()=>{
   const w=world({killAfter:3,health:true});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.targetPackets,3);assert.equal(out.result.damageConfirmed,2);});
