@@ -61,10 +61,11 @@ test("full fishbone inventory frees rubble, retains 64 building blocks and conti
     assert.equal(counts.diamond, 2); assert.equal(counts.raw_iron, 5); assert.equal(counts.bread, 62);
     assert.ok(world.droppedEntities.every(item => !item.collected));
     assert.equal(world.looks.length, 2);
-    assert.equal(world.looks[0].x, -11.5); assert.equal(world.looks[1].yaw, 0);
+    assert.deepEqual(world.looks[0], {x:-7.5,y:63.5,z:1.5}); assert.equal(world.looks[1].yaw, 0);
     assert.deepEqual(world.pos, [1.5, 64, .5]);
     const maintenance = world.progress.find(p => p.phase === "mining_inventory_maintenance");
-    assert.deepEqual(maintenance.disposal, [-6, 64, 0]); assert.deepEqual(maintenance.returnTo, [0, 64, 0]);
+    assert.deepEqual(maintenance.disposal, [-8, 64, 0]); assert.deepEqual(maintenance.returnTo, [0, 64, 0]);
+    assert.deepEqual(maintenance.pit,[-8,64,1]); assert.ok(world.dug.has("-8,62,1"));
     assert.ok(world.progress.some(p => p.phase === "mining_inventory_maintenance"));
   });
 });
@@ -114,7 +115,7 @@ test("large mineral batches respect the server's 64 recipe round limit", async (
 test("an unapplied automatic drop stops safely without a retry loop", async () => {
   await scenario({ applyDrop: false }, (out, world) => {
     assert.equal(out.result.stopReason, "inventory_full");
-    assert.equal(world.drops.length, 1); assert.deepEqual(world.digs, []);
+    assert.equal(world.drops.length, 1); assert.ok(world.digs.every(d=>d.pos[0]===-8&&d.pos[2]===1));
     assert.ok(world.progress.some(p => p.phase === "mining_inventory_warning" && p.code === "drop_incomplete"));
   });
 });

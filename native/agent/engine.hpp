@@ -105,6 +105,7 @@ class Engine {
   J reachShore();
   bool exploringCave=false;
   void exploreMiningCave(P checkpoint,J& detour,std::string source);
+  J discardAtPit(const std::map<std::string,int>& plan,bool automatic);
   bool harvestOre(P p);
   std::optional<P> floorHarvestStand(P target,const J& current);
   void recoverOreScaffold();

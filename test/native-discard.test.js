@@ -9,10 +9,29 @@ async function scenario(run, applied = true) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-discard-"));
   const counts = { cobbled_deepslate: 192, stone_axe: 1, raw_iron: 8, bread: 62 };
   const drops = [];
+  let pos = [.5,64,.5], aim;
+  const dug = new Set();
   const api = { async request(url, { body = {} } = {}) {
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, dimension: "overworld", pos: [.5, 64, .5] } };
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, dimension: "overworld", pos } };
+    if (url === "/get_block") {
+      const [x,y,z]=body.pos;
+      const air=dug.has(body.pos.join(",")) || z===0 && x>=0 && x<=8 && y>=64;
+      return {ok:true,result:{name:air?"air":"deepslate",diggable:true}};
+    }
+    if (url === "/move_to") {
+      pos=[body.x,body.y,body.z];
+      if(applied==="repick" && body.x===.5 && drops.length) counts[drops[0].item]+=drops[0].count;
+      return {ok:true,result:{pos}};
+    }
+    if (url === "/look") { aim=body; return {ok:true,result:{}}; }
+    if (url === "/dig") { assert.equal(body.collect,false); dug.add(body.pos.join(",")); return {ok:true,result:{}}; }
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(counts).map(([name, count]) => ({ name, count })), empty_slots: 8 } };
-    if (url === "/drop") { drops.push(body); if (applied) counts[body.item] -= body.count; return { ok: true, result: {} }; }
+    if (url === "/drop") {
+      assert.deepEqual(pos,[8.5,64,.5]);
+      assert.deepEqual(aim,{x:8.5,y:63.5,z:1.5});
+      assert.ok(dug.has("8,62,1"));
+      drops.push(body); if (applied) counts[body.item] -= body.count; return { ok: true, result: {} };
+    }
     throw new Error(`unexpected ${url}`);
   } };
   const bridge = new NativeBridge({ api, executable: process.env.NATIVE_TEST_EXE, stateFile: path.join(dir, "state.json") });
@@ -44,6 +63,15 @@ test("discard detects a successful API reply that did not remove the item", asyn
   await scenario(async bridge => {
     await assert.rejects(bridge.run("discard_items", { items: [{ item: "cobbled_deepslate", count: 64 }] }).promise, error => error.code === "drop_incomplete");
   }, false);
+});
+
+test("discard detects rubble picked back up on the return trip", async () => {
+  await scenario(async (bridge, counts, drops) => {
+    await assert.rejects(bridge.run("discard_items", { items: [{ item: "cobbled_deepslate", count: 64 }] }).promise,
+      error => error.code === "drop_incomplete" && error.message.includes("重新入包"));
+    assert.equal(counts.cobbled_deepslate,192);
+    assert.equal(drops.length,1);
+  }, "repick");
 });
 
 test("a protected item in a mixed list is skipped while ordinary rubble is cleared", async () => {

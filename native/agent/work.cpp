@@ -72,29 +72,104 @@ J Engine::tidyMiningInventory(J inv){
   if(!packed.empty()){reclaimWorkbench();if(point(status()["pos"])!=compactReturn)navigate(compactReturn,false);inv=inventory();progress("mining_inventory_compacted",{{"items",packed},{"emptySlots",inv.value("empty_slots",-1)},{"returnTo",jp(compactReturn)}});if(inv.value("empty_slots",36)>2)return inv;}
   // Keep a stack of reliable building blocks, preferring cobblestone. All
   // ores, tools, food, wood and equipment are outside this explicit list.
-  int reserve=64;J plan;auto planDrops=[&](){reserve=64;plan=J::array();for(const auto& n:RUBBLE){int have=count(inv,n),keep=0;if(n!="gravel"&&n!="sand"&&n!="red_sand"&&n!="leaf_litter"&&n!="wildflowers"){keep=std::min(reserve,have);reserve-=keep;}if(have>keep)plan.push_back({{"item",n},{"count",have-keep}});}};planDrops();
-  if(plan.empty())return inv;
-  auto s=status();const double yaw=s.value("yaw",0.0);P work=point(s["pos"]),disposal=work;bool turned=false;
-  // /dig collect:true gathers all nearby drops, not just the ore. Discard
-  // beyond that four-block collection radius along already walkable routes.
-  std::vector<P> candidates;for(P d:dirs)candidates.push_back(add(work,{6*d[0],0,6*d[2]}));
-  auto cells=state.value("traversedCells",J::object());for(auto it=cells.begin();it!=cells.end();++it){auto prefix=dimension+":";if(it.key().rfind(prefix,0)!=0)continue;auto q=J::parse(it.key().substr(prefix.size()),nullptr,false);if(q.is_discarded()||!q.is_array()||q.size()!=3)continue;P p=point(q);if(p[1]==work[1]&&distance(work,p)>=6&&distance(work,p)<=9)candidates.push_back(p);}
-  std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){return distance(work,a)<distance(work,b);});
-  int attempts=0;for(P p:candidates){if(attempts>=4)break;if(!stand(p))continue;attempts++;try{navigate(p,false);disposal=p;break;}catch(const Failure& e){if(!recoverable(e))throw;if(point(status()["pos"])!=work)navigate(work,false);}}
-  if(disposal==work){progress("mining_inventory_warning",{{"code","disposal_site_unavailable"},{"message","已知通道没有距离工作面至少6格的可达清槽点，保留物资，不在原地反复丢捡"}});return inv;}
-  try{
-    inv=inventory();planDrops();
-    api("look",{{"x",2*disposal[0]-work[0]+0.5},{"y",disposal[1]+1.5},{"z",2*disposal[2]-work[2]+0.5}});turned=true;
-    J removed=J::array();for(const auto& entry:plan){std::string item=entry["item"];int before=count(inv,item),requested=entry["count"];api("drop",{{"item",item},{"count",requested}});inv=inventory();int actual=before-count(inv,item);if(actual<requested)throw Failure("drop_incomplete","自动清槽后库存未按预期减少",{{"item",item},{"requested",requested},{"removed",actual}});removed.push_back({{"item",item},{"removed",actual}});if(inv.value("empty_slots",0)>=6)break;}
-    navigate(work,false);api("look",{{"yaw",yaw},{"pitch",0}});turned=false;inv=inventory();
-    progress("mining_inventory_maintenance",{{"items",removed},{"emptySlots",inv.value("empty_slots",-1)},{"reservedBlocks",64-reserve},{"disposal",jp(disposal)},{"returnTo",jp(work)}});
-  }catch(const Failure& e){
-    if(turned)try{api("look",{{"yaw",yaw},{"pitch",0}});}catch(const Failure&){}
-    if(e.code=="dead"||e.code=="survival_priority"||e.code=="cancelled")throw;
-    if(point(status()["pos"])!=work)navigate(work,false);
-    progress("mining_inventory_warning",{{"code",e.code},{"message",e.what()}});inv=inventory();
+  int reserve=64;
+  std::map<std::string,int> plan;
+  for(const auto& item:RUBBLE){
+    int have=count(inv,item),keep=0;
+    if(!falling(J{{"name",item}})&&item!="leaf_litter"&&item!="wildflowers"){
+      keep=std::min(reserve,have);reserve-=keep;
+    }
+    if(have>keep)plan[item]=have-keep;
   }
-  return inv;
+  if(plan.empty())return inv;
+  try{discardAtPit(plan,true);}
+  catch(const Failure& e){
+    if(e.code=="dead"||e.code=="survival_priority"||e.code=="cancelled")throw;
+    progress("mining_inventory_warning",{{"code",e.code},{"message",e.what()}});
+  }
+  return inventory();
+}
+
+J Engine::discardAtPit(const std::map<std::string,int>& plan,bool automatic){
+  const auto initial=status();
+  const P work=point(initial["pos"]);
+  J removed=J::array();
+  if(std::none_of(plan.begin(),plan.end(),[](const auto& entry){return entry.second>0;}))return removed;
+  std::vector<P> candidates;
+  for(P d:dirs)candidates.push_back(add(work,{8*d[0],0,8*d[2]}));
+  const auto cells=state.value("traversedCells",J::object());
+  for(auto it=cells.begin();it!=cells.end();++it){
+    const auto prefix=dimension+":";
+    if(it.key().rfind(prefix,0)!=0)continue;
+    auto coords=J::parse(it.key().substr(prefix.size()),nullptr,false);
+    if(!coords.is_array()||coords.size()!=3)continue;
+    P p=point(coords);
+    if(p[1]==work[1]&&distance(work,p)>=8&&distance(work,p)<=12&&
+       std::find(candidates.begin(),candidates.end(),p)==candidates.end())candidates.push_back(p);
+  }
+  std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){return distance(work,a)<distance(work,b);});
+  bool turned=false;
+  auto restore=[&](){
+    if(point(status()["pos"])!=work)navigate(work,false);
+    if(turned)api("look",{{"yaw",initial.value("yaw",0.0)},{"pitch",initial.value("pitch",0.0)}});
+  };
+  try{
+    int attempts=0;
+    for(P rim:candidates){
+      if(!stand(rim))continue;
+      if(++attempts>4)break;
+      try{navigate(rim,false);}
+      catch(const Failure& e){if(!recoverable(e))throw;restore();continue;}
+      // Cut into the side of the passage. Its walking surface remains intact.
+      P side=std::abs(rim[0]-work[0])>=std::abs(rim[2]-work[2])?P{0,0,1}:P{1,0,0};
+      for(int sign:{1,-1}){
+        const P mouth=add(rim,{side[0]*sign,0,side[2]*sign});
+        if(recordedPassage(mouth)||trialChamberMarker(mouth))continue;
+        const P base=add(mouth,{0,-3,0});
+        std::vector<P> cuts,checks{base,add(mouth,{0,2,0})};
+        for(int dy:{1,0,-1,-2}){
+          P q=add(mouth,{0,dy,0});cuts.push_back(q);checks.push_back(q);
+          for(P d:dirs)checks.push_back(add(q,d));
+        }
+        observe(checks,true);
+        if(!support(block(base))||falling(block(add(mouth,{0,2,0}))))continue;
+        if(std::any_of(checks.begin(),checks.end(),[&](P q){auto b=block(q);return liquid(b)||name(b).empty()||name(b)=="void_air";}))continue;
+        if(std::any_of(cuts.begin(),cuts.end(),[&](P q){
+          auto b=block(q);return protectedAt(q)||(!air(b)&&(!terrain(b)||important(b)||falling(b)||ends(name(b),"_ore")||!b.value("diggable",true)));
+        }))continue;
+        bool enclosed=true;
+        for(P d:dirs)if(!support(block(add(add(mouth,{0,-2,0}),d))))enclosed=false;
+        if(!enclosed)continue;
+        for(P q:cuts)if(!air(block(q,true)))dig(q,false,false,false);
+        if(point(status()["pos"])!=rim)navigate(rim,false);
+        api("look",{{"x",mouth[0]+0.5},{"y",mouth[1]-0.5},{"z",mouth[2]+0.5}});
+        turned=true;
+        auto inv=inventory();
+        std::map<std::string,int> remaining;
+        for(const auto& [item,requested]:plan){
+          int before=count(inv,item),amount=std::min(before,requested);
+          if(amount<=0)continue;
+          api("drop",{{"item",item},{"count",amount}});
+          inv=inventory();
+          if(before-count(inv,item)<amount)throw Failure("drop_incomplete","投掷后背包数量未按预期减少",{{"item",item}});
+          remaining[item]=before-amount;
+          removed.push_back({{"item",item},{"removed",before-count(inv,item)}});
+          if(automatic&&inv.value("empty_slots",0)>=6)break;
+        }
+        restore();turned=false;
+        inv=inventory();
+        for(const auto& [item,limit]:remaining)if(count(inv,item)>limit)
+          throw Failure("drop_incomplete","返回工作面后检测到丢弃物重新入包",{{"item",item}});
+        progress(automatic?"mining_inventory_maintenance":"discard_complete",{{"items",removed},{"emptySlots",inv.value("empty_slots",-1)},{"disposal",jp(rim)},{"pit",jp(mouth)},{"returnTo",jp(work)}});
+        return removed;
+      }
+      restore();
+    }
+    throw Failure("disposal_site_unavailable","没有找到距工作面至少 8 格且能挖侧坑的落脚点");
+  }catch(const Failure& e){
+    if(e.code!="dead"&&e.code!="survival_priority"&&e.code!="cancelled")restore();
+    throw;
+  }
 }
 J Engine::gather(const J& p,bool wood){
   if(wood)return harvestTrees(p);
@@ -534,7 +609,7 @@ J Engine::run(std::string job,const J& p){
     if(plan.empty())throw Failure("protected_item","清槽仅允许普通石料泥沙，未执行任何丢弃",{{"skipped",skipped}});
     for(auto& entry:plan)if(entry.second>count(inv,entry.first)){if(p.value("strict",false))throw Failure("missing_item","整批丢弃预检发现数量不足，未执行任何丢弃",{{"item",entry.first},{"requested",entry.second},{"available",count(inv,entry.first)}});skipped.push_back({{"item",entry.first},{"code","count_clamped"},{"requested",entry.second},{"available",count(inv,entry.first)}});entry.second=count(inv,entry.first);}
     if(!skipped.empty())progress("discard_skipped_protected",{{"skipped",skipped},{"message","已跳过受保护物品，继续清理普通石料"}});
-    for(const auto& entry:plan){int before=count(inventory(),entry.first),amount=std::min(entry.second,before);if(amount<1)continue;api("drop",{{"item",entry.first},{"count",amount}});int after=count(inventory(),entry.first);if(before-after<amount)throw Failure("drop_incomplete","丢弃后库存数量未按预期减少",{{"item",entry.first},{"requested",amount},{"removed",before-after}});result.push_back({{"item",entry.first},{"removed",before-after}});}return {{"items",result},{"skipped",skipped},{"emptySlots",inventory().value("empty_slots",-1)}};
+    result=discardAtPit(plan,false);return {{"items",result},{"skipped",skipped},{"emptySlots",inventory().value("empty_slots",-1)}};
   }
   if(job=="mark_anchor")return anchor(p);if(job=="combat"||job=="jump_attack")return combat(p);if(job=="survive")return survive(p);if(job=="maintain")return maintain(p);if(job=="recover_loot")return recover(p);
   if(job=="equip"){
