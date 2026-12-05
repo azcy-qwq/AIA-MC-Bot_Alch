@@ -495,11 +495,21 @@ J Engine::run(std::string job,const J& p){
     if(p.value("husbandry",false)){
       return api("getEntities",{{"radius",96},{"types",{"sheep","chicken","cow","pig","bee","rabbit","goat"}}});
     }
+    if(p.value("fishingSurvey",false)){
+      return {{"water",api("findBlocks",{{"types",{"water"}},{"radius",64},{"limit",12}})},
+              {"cobweb",api("findBlocks",{{"types",{"cobweb"}},{"radius",64},{"limit",4}})},
+              {"spiders",api("getEntities",{{"types",{"spider","cave_spider"}},{"radius",96}})}};
+    }
     return state;
   }
   if(job=="collect_seeds")return collectSeeds(p);
   if(job=="interact"){
     const std::string item=p.value("item",std::string());
+    if(item=="fishing_rod"){
+      const P water=point(p.at("pos"));
+      if(name(block(water,true))!="water")throw Failure("invalid_fishing_target","抛竿目标需要是水面方块");
+      return api("useItem",{{"item",item},{"target",{{"pos",jp(water)}}},{"timeout",30000}});
+    }
     if(item=="bucket"&&p.value("fillFrom",std::string())=="lava")return fillLavaBucket(point(p.at("pos")));
     if(item=="wooden_hoe"){
       if(!p.contains("pos"))throw Failure("bad_args","木锄耕地需要目标坐标");
