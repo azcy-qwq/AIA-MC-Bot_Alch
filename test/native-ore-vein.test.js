@@ -5,6 +5,47 @@ import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
+for (const { label, target, gap } of [
+  { label: "directly underfoot", target: [0, 63, 0] },
+  { label: "exposed beside the floor", target: [0, 63, 1] },
+  { label: "above a gap", target: [0, 63, 0], gap: true }
+]) test("spectator mines ore " + label, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-floor-ore-"));
+  let pos = [.5, 64, .5], mined = false;
+  const moves = [];
+  const pick = { name: "iron_pickaxe", count: 1, slot: 36 };
+  const api = { async request(url, { body = {} }) {
+    let result;
+    if (url === "/status") result = { username: "Alch", alive: true, ready: true, health: 20, pos, dimension: "overworld", on_ground: true, held: pick };
+    else if (url === "/inventory") result = { items: [pick, { name: "diamond", count: Number(mined) }], held: pick, empty_slots: 25 };
+    else if (url === "/get_block") {
+      const [x, y, z] = body.pos;
+      let name = y < 64 ? "deepslate" : "air";
+      if (gap && x === 0 && z === 0 && y < 63) name = "air";
+      if (String(body.pos) === String(target)) name = mined ? "air" : "deepslate_diamond_ore";
+      result = { name, diggable: true };
+    } else if (url === "/move_to") {
+      pos = [body.x, body.y, body.z];
+      moves.push(pos);
+      result = {};
+    } else if (url === "/dig") {
+      assert.deepEqual(body.pos, target);
+      assert.equal(mined, false);
+      assert.equal(body.collect, false);
+      assert.equal(moves.length, gap ? 1 : 0);
+      if (gap) assert.notDeepEqual(pos.map(Math.floor), [0, 64, 0]);
+      mined = true;
+      result = {};
+    } else throw new Error("unexpected " + url);
+    return { ok: true, result };
+  } };
+  const bridge = new NativeBridge({ api, stateFile: path.join(dir, "state.json"), executable: process.env.NATIVE_TEST_EXE });
+  try {
+    const outcome = await bridge.run("mine_vein", { spectatorOperation: "vein", dimension: "overworld", target, block: "deepslate_diamond_ore" }).promise;
+    assert.equal(outcome.result.mined, 1);
+  } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("mine_vein probes six faces and clears a connected same-type vein after reaching its target", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-ore-vein-"));
   const stateFile = path.join(dir, "state.json");

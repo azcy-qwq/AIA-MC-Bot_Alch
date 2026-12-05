@@ -38,13 +38,40 @@ bool Engine::harvestOre(P ore){
   const int before=stock();
   bool firstAttempt=true;
   bool triedOverhead=false;
+  bool triedFloor=false;
   while(true){
     try{
       const bool scaffold=state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false);
       const auto current=firstAttempt?first:status();
       firstAttempt=false;
       const auto pos=current.at("pos");
-      const P standAt=point(pos);
+      P standAt=point(pos);
+      bool floorCut=false;
+      if(!triedFloor&&!scaffold&&current.value("on_ground",true)&&ore[1]==standAt[1]-1){
+        const int offset=std::abs(ore[0]-standAt[0])+std::abs(ore[2]-standAt[2]);
+        if(offset==0){
+          const auto below=block(add(ore,{0,-1,0}),true);
+          const auto landing=name(below);
+          floorCut=support(below)&&!falling(below)&&
+            (terrain(below)||landing=="bedrock"||landing=="cobbled_deepslate");
+          if(!floorCut){
+            // Leave the support intact until both feet are on a neighboring ledge.
+            for(P side:dirs){
+              const P ledge=add(standAt,side);
+              if(!stand(ledge))continue;
+              rawMove(ledge,true,standAt);
+              auto settled=status();
+              standAt=point(settled.at("pos"));
+              floorCut=standAt==ledge&&settled.value("on_ground",true);
+              break;
+            }
+          }
+        }else if(offset==1){
+          const P top=add(ore,{0,1,0}),aboveTop=add(top,{0,1,0});
+          observe({top,aboveTop},true);
+          floorCut=air(block(top))&&air(block(aboveTop));
+        }
+      }
       bool overhead=false;
       if(!triedOverhead&&standAt[0]==ore[0]&&standAt[2]==ore[2]&&ore[1]>=standAt[1]+2){
         const double eyeY=pos[1].get<double>()+current.value("eye_height",1.62);
@@ -58,16 +85,19 @@ bool Engine::harvestOre(P ore){
       if(overhead){
         triedOverhead=true;
         progress("ore_overhead",{{"ore",jp(ore)},{"standAt",jp(standAt)}});
+      }else if(floorCut){
+        triedFloor=true;
+        progress("ore_floor",{{"ore",jp(ore)},{"standAt",jp(standAt)}});
       }else approachHarvest(ore);
       tool(false,oreName);
-      const P feet=overhead?standAt:point(status()["pos"]);
+      const P feet=overhead||floorCut?standAt:point(status()["pos"]);
       const P floor=add(ore,{0,-1,0}),head=add(ore,{0,1,0});
       bool walkPickup=false;
       if(!scaffold&&feet[1]==ore[1]&&distance(feet,ore)==1){
         observe({floor,head});
         walkPickup=support(block(floor))&&passable(block(head));
       }
-      dig(ore,!overhead&&!scaffold&&!walkPickup,false,false);
+      dig(ore,!floorCut&&!overhead&&!scaffold&&!walkPickup,false,false);
       if(walkPickup&&stock()<=before&&stand(ore)){
         try{rawMove(ore,true,feet);}
         catch(const Failure& e){
