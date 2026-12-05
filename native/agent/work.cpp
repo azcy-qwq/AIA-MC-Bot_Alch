@@ -155,6 +155,31 @@ J Engine::gather(const J& p,bool wood){
 }
 J Engine::fishbone(const J& p){
   auto initialStatus=status(false);
+  if(p.value("laneId",std::string())=="first-iron"&&p.contains("ironTarget")){
+    const int goal=std::clamp(p.at("ironTarget").get<int>(),1,3);
+    P feet=point(initialStatus["pos"]),heading=direction(p);
+    auto& drift=state["firstIronDrift"];
+    if(drift.is_object()&&drift.value("dimension",std::string())==dimension&&drift.value("end",J())==jp(feet))
+      heading=point(drift.at("direction"));
+    int advanced=0;
+    while(count(inventory(),"raw_iron")<goal&&advanced<6){
+      bool moved=false;
+      for(P d:{heading,P{-heading[2],0,heading[0]},P{heading[2],0,-heading[0]},P{-heading[0],0,-heading[2]}}){
+        const P next=add(feet,d),head=add(next,{0,1,0});
+        observe({next,head,add(next,{0,-1,0})},true);
+        if((passable(block(next))&&passable(block(head)))||!support(block(add(next,{0,-1,0})))||trialChamberMarker(next))continue;
+        try{corridor(next,"",false,false);}
+        catch(const Failure& e){if(e.code!="open_space_ahead"&&e.code!="unsafe_excavation"&&e.code!="unsafe_navigation"&&e.code!="falling_block_risk")throw;if(point(status()["pos"])!=feet)throw;continue;}
+        feet=next;heading=d;moved=true;++advanced;
+        drift={{"dimension",dimension},{"end",jp(feet)},{"direction",jp(d)}};save();
+        sweepVisibleOres(feet,nullptr,2,true);
+        progress("first_iron_drift",{{"completed",advanced},{"pos",jp(feet)}});
+        break;
+      }
+      if(!moved)throw Failure("mine_entry_unavailable","当前落脚点四周没有可安全开挖的找铁工作面",{{"pos",jp(feet)}});
+    }
+    return {{"stopReason",count(inventory(),"raw_iron")>=goal?"target_reached":"lane_complete"},{"completed",advanced},{"pos",jp(feet)}};
+  }
   const bool canExploreCaves=hasCaveArmor(inventory());
   const bool avoidCaves=p.value("avoidCaves",true)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};

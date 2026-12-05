@@ -324,7 +324,10 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     ...(status.is_day !== false || covered ? [topUpWood(logs + 2)] : []));
   const ironTypes = ["iron_ore", "deepslate_iron_ore"];
   const nearbyIron = ironTypes.some(type => snapshot.blocks?.blocks?.[type]?.dist <= 9);
-  return choose("采集首批铁矿", ...(nearbyIron || y <= 20 ? [mine(ironTypes, needed, 2)] : []),
+  return choose("采集首批铁矿", ...(nearbyIron ? [mine(ironTypes, needed, 2)] : []),
+    ...(y <= 20 ? headings.map(direction => ({
+      type: "fishbone_mine", params: { laneId: "first-iron", direction, ironTarget: needed }
+    })) : []),
     ...stairs("staircase_down", y > 20 ? 6 : 3).map(action => ({
       ...action, params: { ...action.params, ironTarget: needed }
     })),
