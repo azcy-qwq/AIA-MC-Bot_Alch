@@ -80,6 +80,15 @@ test('staircase reuses a nearby recorded route in reverse and stops at targetY',
   });
 });
 
+test('targetY alone descends past the default eight steps', async () => {
+  const world=miningWorld(([x,y])=>y<71-x?'stone':'air',()=>[],[.5,71,.5]);
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('staircase_down',{direction:'x',targetY:40,allowOpenSpace:true}).promise;
+    assert.equal(out.result.pos[1],40);
+    assert.equal(world.pos[1],40);
+  });
+});
+
 test('staircase reuse follows the requested heading when recorded branches share an entry', async () => {
   const world = miningWorld(([x, y, z]) => y < 64 + x ? 'stone' : 'air', () => [], [3.5, 67, .5]);
   const saved = { stairSteps: { overworld: {

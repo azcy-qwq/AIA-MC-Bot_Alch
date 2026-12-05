@@ -264,11 +264,24 @@ J Engine::fishbone(const J& p){
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
   P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",12),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
-  for(auto it=state["fishboneRoutes"].begin();it!=state["fishboneRoutes"].end();++it){
+  // The default lane number is reused by planners on different mining levels.
+  // Keep explicit named lanes and the original default checkpoint intact.
+  const bool defaultLane=lane=="1";
+  auto& routes=state["fishboneRoutes"];
+  if(defaultLane&&routes.contains(label)){
+    const auto& original=routes.at(label);
+    if(original.is_object()&&original.contains("origin")&&
+       (original.value("dimension",dimension)!=dimension||std::abs(point(original.at("origin"))[1]-origin[1])>2)){
+      lane="1-"+dimension+"-y"+std::to_string(origin[1]);
+      label="fishbone:"+lane;
+    }
+  }
+  for(auto it=routes.begin();it!=routes.end();++it){
     const auto& route=it.value();
     if(!route.is_object()||route.value("dimension",dimension)!=dimension)continue;
     const auto detour=route.value("caveDetour",J());
     if(!detour.is_object()||!detour.value("active",false))continue;
+    if(defaultLane&&it.key()!=label&&detour.contains("checkpoint")&&distance(point(detour.at("checkpoint")),origin)>12)continue;
     label=it.key();lane=route.value("laneId",label.substr(9));break;
   }
   bool diamondSession=false;
@@ -639,7 +652,21 @@ J Engine::run(std::string job,const J& p){
       if(!p["targetY"].is_number_integer())throw Failure("bad_args","targetY 须为整数");
       targetY=p["targetY"].get<int>();
     }
-    staircase(up,steps,v,p.value("material",std::string()),allowOpen,up?0:std::clamp(p.value("ironTarget",0),0,3),targetY,true);return {{"pos",status()["pos"]},{"direct",false}};
+    const int ironGoal=up?0:std::clamp(p.value("ironTarget",0),0,3);
+    const auto material=p.value("material",std::string());
+    if(targetY&&!p.contains("steps")&&!ironGoal){
+      if(*targetY< -64||*targetY>320)throw Failure("bad_args","targetY 超出主世界高度");
+      auto live=status();
+      auto remaining=[&](){return (up?1:-1)*(*targetY-point(live.at("pos"))[1]);};
+      while(remaining()>0){
+        const int before=remaining();
+        staircase(up,std::min(64,before),v,material,allowOpen,0,targetY,true);
+        live=status();
+        if(remaining()>=before)throw Failure("no_progress","阶梯未向目标高度推进",{{"targetY",*targetY},{"pos",live["pos"]}});
+      }
+      return {{"pos",live["pos"]},{"direct",false}};
+    }
+    staircase(up,steps,v,material,allowOpen,ironGoal,targetY,true);return {{"pos",status()["pos"]},{"direct",false}};
   }
   if(job=="bridge_to"){bridge(point(p.at("target")),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
   if(job=="place"){std::string item=p.value("item",std::string());if(item.empty()||!p.contains("pos"))throw Failure("bad_args","place 需要 item 和 pos");P target=point(p["pos"]);if(item=="chest"||item=="furnace"||item=="crafting_table")target=placeFacility(item,target);else place(target,item);return {{"placed",item},{"pos",jp(target)}};}

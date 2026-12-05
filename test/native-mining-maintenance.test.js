@@ -59,7 +59,8 @@ async function scenario(options, run) {
   const bridge = new NativeBridge({ api, executable: process.env.NATIVE_TEST_EXE, stateFile: path.join(dir, "state.json") });
   if (options.unloadedBench) await writeFile(bridge.stateFile, JSON.stringify({ anchors: {}, routes: {}, workareas: [], facilityCache: { "overworld:crafting_table": [-2,64,0] } }));
   if (options.session) await writeFile(path.join(dir, "debug-session.json"), JSON.stringify({ active: true, deadline: Date.now()+60000, goal: "tactical-then-diamond-armor-portal" }));
-  try { const out = await bridge.run("fishbone_mine", { laneId: "kept-lane", direction: "x", length: options.length ?? 1 }, { onProgress: p => world.progress.push(p) }).promise; await run(out, world, counts, calls); }
+  if (options.savedRoutes) await writeFile(bridge.stateFile, JSON.stringify({fishboneRoutes:options.savedRoutes}));
+  try { const out = await bridge.run("fishbone_mine", { laneId: options.laneId ?? "kept-lane", direction: "x", length: options.length ?? 1 }, { onProgress: p => world.progress.push(p) }).promise; await run(out, world, counts, calls); }
   finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -71,6 +72,16 @@ test("fishbone shares status and inventory checks between consecutive rock faces
     assert.ok(first>=0 && second>first);
     const reads=calls.slice(first+1,second).filter(c=>["/status","/inventory"].includes(c.url));
     assert.ok(reads.length<=4,reads.map(c=>c.url).join(", "));
+  });
+});
+
+test("default fishbone starts on this level and preserves the deep checkpoint", async () => {
+  const deep={laneId:"1",dimension:"overworld",origin:[99,-54,10],end:[100,-54,10],direction:[1,0,0],mainStep:1};
+  await scenario({empty:20,laneId:"1",savedRoutes:{"fishbone:1":deep}},(out,world)=>{
+    assert.equal(out.result.stopReason,"lane_complete");
+    assert.deepEqual(out.state.fishboneRoutes["fishbone:1"],deep);
+    assert.deepEqual(out.result.origin,[0,64,0]);
+    assert.deepEqual(world.pos,[1.5,64,.5]);
   });
 });
 
