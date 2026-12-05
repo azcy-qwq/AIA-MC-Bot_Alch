@@ -88,6 +88,7 @@ inline double orePriority(P feet,P ore,std::string resource,const J& inv,int xp=
 inline P direction(const J& p){auto d=p.value("direction",J("z"));if(d.is_array())return point(d);std::string s=d.is_string()?d.get<std::string>():"z";if(s=="x"||s=="east")return {1,0,0};if(s=="-x"||s=="west")return {-1,0,0};if(s=="-z"||s=="north")return {0,0,-1};if(s=="z"||s=="south")return {0,0,1};throw Failure("bad_args","方向须为 x/-x/z/-z 或水平单位向量");}
 inline std::string entityItem(std::string n){if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto x=n.rfind('x');if(x!=std::string::npos&&x+1<n.size()&&std::all_of(n.begin()+x+1,n.end(),[](unsigned char c){return std::isdigit(c);}))n=n.substr(0,x);return n;}
 class Engine {
+  bool groundWoodHarvest=false;
   int sequence=0; std::string stateFile; J state; std::string dimension; std::map<P,J> cache;
   long long began=clockms(); int operations=0; int blocksDug=0; int inventoryCleanupAt=-32, toolMaintenanceAt=-32; std::string lastOp, preferredTool; J lastParams; bool rescue=false; bool digCompatibilityAttempted=false; bool sweepingOres=false;
  public:

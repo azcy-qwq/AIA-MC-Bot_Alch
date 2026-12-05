@@ -37,6 +37,7 @@ J Engine::harvestTrees(const J& p){
   if(p.contains("types"))types=p["types"].get<std::vector<std::string>>();
   if(types.empty()||types.size()>24)throw Failure("bad_args","砍树需要有效原木种类");
   for(auto type:types)if(!ends(type,"_log"))throw Failure("bad_args","砍树只接受原木");
+  groundWoodHarvest=!p.value("finishTree",true);
   const int target=p.value("targetCount",32),radius=std::clamp(p.value("radius",24),4,48),explore=std::clamp(p.value("exploreSteps",6),0,16);
   if(target<1||target>256)throw Failure("bad_args","原木背包总目标须在1到256之间");
   auto isLog=[&](std::string n){return std::find(types.begin(),types.end(),n)!=types.end();};
@@ -75,14 +76,14 @@ J Engine::harvestTrees(const J& p){
     for(P standCell:sides){
       const P floor=add(standCell,{0,-1,0}),head=add(standCell,{0,1,0});
       observe({targetBlock,floor,standCell,head},true);
-      if(!isLog(name(block(targetBlock,true))))return false;
-      auto canStand=[&](){return support(block(floor,true))&&passable(block(standCell,true))&&passable(block(head,true));};
+      if(!isLog(name(block(targetBlock))))return false;
+      auto canStand=[&](){return stand(standCell);};
       if(canStand()){if(cleared||placed)progress("tree_target_prepared",{{"target",jp(targetBlock)},{"standAt",jp(standCell)},{"cleared",cleared},{"placed",placed}});return true;}
       // Clear headroom first.  A body cell is never a legal construction
       // target, even if an API response claims it is empty.
       for(P cell:{head,standCell}){
         if(cell==self||cell==headSelf)continue;
-        auto obstacle=block(cell,true);if(passable(obstacle))continue;
+        auto obstacle=block(cell);if(passable(obstacle))continue;
         if(!clearable(cell,obstacle))break;
         try{
           tool(isLeaf(name(obstacle))||ends(name(obstacle),"_log"),name(obstacle));
@@ -193,9 +194,13 @@ J Engine::harvestTrees(const J& p){
     });
     P q=candidates.front();candidates.erase(candidates.begin());
     try{
-      if(!isLog(name(block(q,true))))continue;
-      prepareTreeAccess(q);
-      if(!isLog(name(block(q,true)))){candidates.clear();continue;}
+      if(!isLog(name(block(q,true)))){rejected.insert(q);continue;}
+      // Leave high branches for an explicit whole-tree job.
+      if(groundWoodHarvest&&q[1]+0.5-s["pos"][1].get<double>()-1.62>4.2){
+        rejected.insert(q);continue;
+      }
+      if(!groundWoodHarvest||eyeDistance(q)>4.2)prepareTreeAccess(q);
+      if(!isLog(name(block(q,true)))){rejected.insert(q);continue;}
       // Eye-to-block reach includes the upper trunk. The old feet-distance
       // 2.8 rule rejected normal birch crowns despite being in digging reach.
       if(eyeDistance(q)>4.2){
@@ -204,11 +209,11 @@ J Engine::harvestTrees(const J& p){
         }else{
           try{approach(q);}catch(const Failure&e){if(!localFailure(e))throw;}
           auto live=status();s=live;
-          if(eyeDistance(q)>4.2&&!climbFor(q))throw Failure("out_of_reach","没有可垫高的树冠工作位置");
+          if(eyeDistance(q)>4.2&&(groundWoodHarvest||!climbFor(q)))throw Failure("out_of_reach","没有可垫高的树冠工作位置");
         }
       }
       if(mined%8==0)tool(true);
-      if(!isLog(name(block(q,true)))){candidates.clear();continue;}
+      if(!isLog(name(block(q,true)))){rejected.insert(q);continue;}
       dig(q,!onPillar(),false,false);mined++;current=total();
       // /dig collect can leave drops on ledges or at the old trunk. Only
       // supplement pickup when the bag did not grow, avoiding a detour per log.

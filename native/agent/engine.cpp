@@ -72,7 +72,13 @@ J Engine::block(P p,bool fresh){if(!fresh&&cache.count(p))return cache[p];return
 void Engine::observe(const std::vector<P>& points,bool fresh){J positions=J::array();std::set<P> seen;for(P p:points)if(seen.insert(p).second&&(fresh||!cache.count(p)))positions.push_back(jp(p));if(positions.empty())return;auto values=api("observeBlocks",{{"positions",positions}});if(!values.is_array()||values.size()!=positions.size())throw Failure("protocol_error","批量观察数量不符");for(size_t i=0;i<values.size();i++)cache[point(positions[i])]=values[i];}
 void Engine::save(){if(stateFile.empty())return;state["updatedAt"]=wallms();std::filesystem::path path(stateFile);if(path.has_parent_path())std::filesystem::create_directories(path.parent_path());std::string temp=stateFile+".tmp";{std::ofstream out(temp);if(!out)throw Failure("state_write","无法保存本地坐标状态");out<<state.dump(2);out.flush();if(!out)throw Failure("state_write","本地状态写入失败");}if(std::filesystem::exists(path)){std::filesystem::copy_file(path,stateFile+".bak",std::filesystem::copy_options::overwrite_existing);std::filesystem::remove(path);}std::filesystem::rename(temp,path);}
 bool Engine::protectedAt(P p){for(auto& a:state["workareas"]){if(a.value("dimension",std::string())!=dimension)continue;auto lo=point(a["min"]),hi=point(a["max"]);if(p[0]>=lo[0]&&p[0]<=hi[0]&&p[1]>=lo[1]&&p[1]<=hi[1]&&p[2]>=lo[2]&&p[2]<=hi[2])return true;}return false;}
-bool Engine::stand(P p){observe({add(p,{0,-1,0}),p,add(p,{0,1,0})});return support(block(add(p,{0,-1,0})))&&passable(block(p))&&passable(block(add(p,{0,1,0})));}
+bool Engine::stand(P p){
+  const P floor=add(p,{0,-1,0}),head=add(p,{0,1,0});
+  observe({floor,p,head});
+  const auto below=block(floor);
+  if(groundWoodHarvest&&(ends(name(below),"_log")||ends(name(below),"_leaves")))return false;
+  return support(below)&&passable(block(p))&&passable(block(head));
+}
 void Engine::safeStand(P p){if(!stand(p))throw Failure("unsafe_navigation","落脚点必须有实体支撑及两格净空",{{"pos",jp(p)}});}
 int Engine::count(const J& inv,const std::string& item){int n=0;std::set<int> slots;for(auto& a:inv.value("items",J::array())){if(name(a)==item){int slot=a.value("slot",-1);if(slot<0||slots.insert(slot).second)n+=a.value("count",1);}}for(auto key:{"held","offhand"})if(inv.contains(key)&&inv[key].is_object()&&name(inv[key])==item){int slot=inv[key].value("slot",-1);if(slot>=0&&slots.insert(slot).second)n+=inv[key].value("count",1);}return n;}
 std::string Engine::filler(){auto inv=inventory();for(auto n:{"cobblestone","cobbled_deepslate","dirt","netherrack"})if(count(inv,n)>0)return n;throw Failure("missing_item","缺少可安全搭路的方块");}
