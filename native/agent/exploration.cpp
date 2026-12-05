@@ -177,7 +177,7 @@ J Engine::explore(const J& p){
       if(name(live)!="obsidian"||!roomFor(inv,"obsidian"))continue;
       std::vector<P> adj;for(P d:std::array<P,6>{P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}})adj.push_back(add(q,d));observe(adj,true);
       bool exposed=false;for(P a:adj)if(air(block(a)))exposed=true;if(!exposed)continue;
-      try{approach(q);tool(false,"obsidian");dig(q,true,false,false);mined++;restoreMiningPosition(feet);inv=inventory();}
+      try{approachHarvest(q);tool(false,"obsidian");const int before=count(inventory(),"obsidian");dig(q,true,false,false);collectHarvestDrop(q,"obsidian",before);mined++;restoreMiningPosition(feet);inv=inventory();}
       catch(const Failure& e){if(!recoverable(e))throw;node["resourcesSkipped"][jp(q).dump()]=e.code;if(point(status()["pos"])!=feet)navigate(feet,false);}
     }
     }

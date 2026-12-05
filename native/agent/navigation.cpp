@@ -320,6 +320,9 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       return std::any_of(cells.begin(),cells.end(),[&](P q){return liquid(block(q));});
     };
     const auto touchesLiquid=[&](const std::vector<P>& cells){
+      std::vector<P> sides;
+      for(P cell:cells)for(P offset:dirs)sides.push_back(add(cell,offset));
+      observe(sides);
       return containsLiquid(cells)||std::any_of(cells.begin(),cells.end(),[&](P q){
         return std::any_of(dirs.begin(),dirs.end(),[&](P offset){return liquid(block(add(q,offset)));});
       });
@@ -557,7 +560,7 @@ bool Engine::openResourceAccess(P target,bool surfaceOnly){
   auto canCut=[&](P pos,const J& cell){
     if(wet(cell))return false;
     if(passable(cell))return true;
-    if(surfaceOnly||!terrain(cell)||important(cell)||falling(cell)||
+    if((!terrain(cell)&&!(surfaceOnly&&ends(name(cell),"_leaves")))||important(cell)||falling(cell)||
        ends(name(cell),"_ore")||!cell.value("diggable",true))return false;
     std::vector<P> boundary{add(pos,{0,1,0})};
     for(P side:dirs)boundary.push_back(add(pos,side));
@@ -579,12 +582,13 @@ bool Engine::openResourceAccess(P target,bool surfaceOnly){
       if(feet==target||head==target||floor==target||protectedAt(feet)||protectedAt(head)||
          protectedAt(floor)||trialChamberMarker(feet)||!canCut(feet,block(feet))||
          !canCut(head,block(head))||(surfaceOnly&&!treeSurfaceColumn(feet,2)))break;
-      if(wet(block(floor)))break;
+      if(wet(block(floor))||(groundWoodHarvest&&(ends(name(block(floor)),"_log")||ends(name(block(floor)),"_leaves"))))break;
       const bool needsFloor=!support(block(floor));
       if(needsFloor&&(!air(block(floor))||!support(block(below))||++supportsNeeded>available))break;
       candidate.push_back({feet,needsFloor});
       const double remaining=distance(feet,target);
-      if(remaining<=2.8&&remaining<best){route=candidate;best=remaining;break;}
+      if(remaining<best){route=candidate;best=remaining;}
+      if(remaining<=1.0)break;
     }
   }
   if(route.empty())return false;
@@ -614,6 +618,37 @@ bool Engine::openResourceAccess(P target,bool surfaceOnly){
   return true;
 }
 
+// A harvest stand shares a face with the target at foot or head level.
+void Engine::approachHarvest(P target,bool surfaceOnly){
+  auto adjacent=[&](P feet){
+    if(add(feet,{0,-1,0})==target)return false;
+    return distance(feet,target)<=1.0||distance(add(feet,{0,1,0}),target)<=1.0;
+  };
+  for(int attempt=0;attempt<8;attempt++){
+    const P feet=point(status()["pos"]);
+    if(adjacent(feet))return;
+    if((state["treePillar"].is_object()&&state["treePillar"].value("active",false))||
+       (state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false)))
+      throw Failure("out_of_reach","垫柱上未贴近目标，需调整站位",{{"target",jp(target)}});
+    std::vector<P> stands;
+    for(P side:dirs)for(int dy:{0,-1})stands.push_back(add(add(target,side),{0,dy,0}));
+    stands.push_back(add(target,{0,-2,0}));
+    std::stable_sort(stands.begin(),stands.end(),[&](P a,P b){return distance(feet,a)<distance(feet,b);});
+    std::vector<P> checks;
+    for(P q:stands)for(int dy:{-1,0,1})checks.push_back(add(q,{0,dy,0}));
+    observe(checks,true);
+    for(P q:stands){
+      if(!stand(q)||(surfaceOnly&&!treeSurfaceColumn(q,2)))continue;
+      try{navigate(q,false);if(adjacent(point(status()["pos"])))return;}
+      catch(const Failure& e){
+        if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","no_progress"}.count(e.code))throw;
+      }
+    }
+    const P before=point(status()["pos"]);
+    if(!openResourceAccess(target,surfaceOnly)||distance(point(status()["pos"]),target)>=distance(before,target))break;
+  }
+  throw Failure("unreachable","没有可贴近资源的安全落脚点",{{"target",jp(target)}});
+}
 void Engine::approach(P p,bool localOnly,bool surfaceOnly,bool resourceAccess){
   auto s=status();P feet=point(s["pos"]);if(distance(feet,p)<=2.8)return;
   std::vector<int> heights={p[1],p[1]+1,p[1]-1};

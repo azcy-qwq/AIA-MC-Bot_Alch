@@ -126,7 +126,7 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
       J types=oreTypes;
       if(preferIron){
         types=J::array({"iron_ore","deepslate_iron_ore"});
-        const auto stock=inventory();
+        const auto stock=attempts==0?scanInventory:inventory();
         if(count(stock,"coal")+count(stock,"charcoal")==0){
           types.push_back("coal_ore");
           types.push_back("deepslate_coal_ore");
@@ -134,7 +134,8 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
       }
       auto found=api("findBlocks",{{"types",types},{"radius",preferIron?5:8},{"limit",128}});std::vector<P> candidates;std::map<P,std::string> resources;
       for(auto entry:found.value("blocks",J::array()))if(entry.contains("pos")){P q=point(entry["pos"]);auto key=dimension+":"+jp(q).dump();auto memo=state["deferredOres"].value(key,J::object());std::string reason=memo.value("reason",std::string());bool retryForTool=hasPickaxe&&(reason=="insufficient_tool_tier"||reason=="missing_tool");if(distance(q,returnTo)<=8&&!rejected.count(q)&&!protectedAt(q)&&(!state["deferredOres"].contains(key)||retryForTool)){candidates.push_back(q);resources[q]=name(entry);}}
-      auto rankingInventory=inventory();int xp=status().value("xp_level",30);
+      if(candidates.empty())break;
+      auto rankingInventory=attempts==0?scanInventory:inventory();int xp=attempts==0?before.value("xp_level",30):status().value("xp_level",30);
       std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){double pa=orePriority(returnTo,a,resources[a],rankingInventory,xp),pb=orePriority(returnTo,b,resources[b],rankingInventory,xp);if(std::abs(pa-pb)>0.05)return pa>pb;return distance(a,returnTo)<distance(b,returnTo);});bool mined=false;
       for(P q:candidates){if(attempts>=limit)break;try{
         auto live=block(q,true);std::string ore=name(live);if(!ends(ore,"_ore")||!live.value("diggable",true)){rejected.insert(q);continue;}
@@ -158,8 +159,7 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
       }}
       if(!mined)break;
     }
-    auto afterSweep=point(status(false)["pos"]);
-    if(afterSweep!=returnTo)restoreMiningPosition(returnTo);
+    if(attempts>0&&point(status(false)["pos"])!=returnTo)restoreMiningPosition(returnTo);
   }catch(...){sweepingOres=false;throw;}
   sweepingOres=false;
 }
@@ -224,7 +224,8 @@ void Engine::tool(bool wood,std::string resource){
     if(remaining>0)available=std::max(available,level);
     if(!wood&&level<required)continue;
     if(remaining<=0||(pass==0&&remaining<=8))continue;
-    preferredTool=item;if(!state.value("apiBehavior",J::object()).value("autoTool",false))equip(item);return;
+    preferredTool=item;if(held.is_object()&&name(held)==item)return;
+    if(!state.value("apiBehavior",J::object()).value("autoTool",false))equip(item);return;
   }
   if(!wood&&available>0&&available<required)throw Failure("insufficient_tool_tier","现有镐仍可挖普通岩石，但目标矿物要求更高级工具",{{"resource",resource},{"requiredTier",required},{"availableTier",available}});
   static const std::set<std::string> handDiggable={"dirt","grass_block","coarse_dirt","rooted_dirt","clay","sand","red_sand","gravel","snow"};

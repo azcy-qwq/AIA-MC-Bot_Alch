@@ -111,6 +111,8 @@ class Engine {
   std::optional<P> trialChamberMarker(P feet);
   void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false,bool surfaceOnly=false,bool resourceAccess=false);
+  void collectHarvestDrop(P pos,const std::string& item,int before,bool surfaceOnly=false);
+  void approachHarvest(P target,bool surfaceOnly=false);
   bool openResourceAccess(P target,bool surfaceOnly=false);
   void requireSafeResourcePosition();
   void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();

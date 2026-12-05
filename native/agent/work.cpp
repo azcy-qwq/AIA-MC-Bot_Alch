@@ -113,17 +113,15 @@ J Engine::gather(const J& p,bool wood){
   const std::array<P,6> oreFaces={P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}};
   auto harvestConnectedOre=[&](P seed){
     const std::string kind=name(block(seed,true));std::queue<P> vein;vein.push(seed);oreVisited.insert(seed);int harvested=0;
-    state["connectedOreHarvest"]=true;
     while(!vein.empty()){
       P pos=vein.front();vein.pop();auto live=block(pos,true);if(name(live)!=kind||!ends(name(live),"_ore")||!live.value("diggable",true))continue;
-      tool(false,kind);auto feet=point(status()["pos"]);if(!localSearch&&distance(feet,pos)>8.5)approach(pos);harvestOre(pos);harvested++;mined++;
+      auto feet=point(status()["pos"]);if(!localSearch&&distance(feet,pos)>8.5)approach(pos);harvestOre(pos);harvested++;mined++;
       std::vector<P> neighbors;for(P face:oreFaces)neighbors.push_back(add(pos,face));observe(neighbors,true);
       for(P neighbor:neighbors){auto adjacent=block(neighbor);const std::string adjacentName=name(adjacent);if(adjacentName!=kind||oreVisited.count(neighbor)||protectedAt(neighbor))continue;
         // Finish this exact connected vein before returning to target counting.
         oreVisited.insert(neighbor);vein.push(neighbor);
       }
     }
-    state.erase("connectedOreHarvest");
     return harvested;
   };
   progress("gather",{{"currentCount",current},{"targetCount",target},{"workCompleted",0},{"workTotal",std::max(0,target-initialCount)}});
@@ -138,15 +136,15 @@ J Engine::gather(const J& p,bool wood){
       if(ends(name(live),"_ore")){
         int veinBlocks=harvestConnectedOre(pos);if(veinBlocks==0){rejected.insert(pos);continue;}
       }else{
-        approach(pos,localSearch,false,true);
+        approachHarvest(pos);
+        const auto product=dropFor(name(live));
+        const int before=count(inventory(),product);
         tool(false,name(live));
         dig(pos,true,false,false);
+        collectHarvestDrop(pos,product,before);
       }
       if(!ends(name(live),"_ore"))mined++;worked=true;
       current=total();perBlock=perBlock*.6+(clockms()-lastDig)*.4;lastDig=clockms();
-      // Pickup is an API-side action; if the item fell below, visit a verified
-      // standing cell beside it rather than declaring block removal success.
-      if(current<target&&mined%3==0){auto items=api("getEntities",{{"radius",6},{"types",J::array({"item"})}});for(auto e:items.value("entities",J::array()))if(e.contains("pos")&&drops.count(entityItem(e.value("item",std::string())))){P q=point(e["pos"]);if(stand(q))navigate(q);}}
       progress("gather",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"workCompleted",std::max(0,current-initialCount)},{"workTotal",std::max(0,target-initialCount)},{"remainingMs",std::max(0.0,(target-current)*perBlock)},{"nearEnd",(target-current)*perBlock<=4000},{"failures",failures}});break;
     }catch(const Failure&e){if(!recoverable(e))throw;rejected.insert(pos);failures.push_back({{"pos",jp(pos)},{"code",e.code}});if(failures.size()>8)failures.erase(failures.begin());}}
     if(worked)continue;

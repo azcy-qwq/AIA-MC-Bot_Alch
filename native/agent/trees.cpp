@@ -118,8 +118,7 @@ J Engine::harvestTrees(const J& p){
     P base=point(tower["base"]);
     while(true){
       live=status();feet=point(live["pos"]);
-      double reach=std::hypot(std::hypot(targetBlock[0]+.5-live["pos"][0].get<double>(),targetBlock[2]+.5-live["pos"][2].get<double>()),targetBlock[1]+.5-live["pos"][1].get<double>()-1.62);
-      if(reach<=4.2)return true;
+      if(distance(feet,targetBlock)<=1||distance(add(feet,{0,1,0}),targetBlock)<=1)return true;
       if(feet[0]!=base[0]||feet[2]!=base[2]||feet[1]-base[1]>=24||targetBlock[1]<=feet[1])return false;
       for(int dy:{2,3}){
         P overhead=add(feet,{0,dy,0});auto b=block(overhead,true);
@@ -199,11 +198,11 @@ J Engine::harvestTrees(const J& p){
       if(groundWoodHarvest&&q[1]+0.5-s["pos"][1].get<double>()-1.62>4.2){
         rejected.insert(q);continue;
       }
-      if(!groundWoodHarvest||eyeDistance(q)>4.2)prepareTreeAccess(q);
+      if(!groundWoodHarvest)prepareTreeAccess(q);
       if(!isLog(name(block(q,true)))){rejected.insert(q);continue;}
       // Eye-to-block reach includes the upper trunk. The old feet-distance
       // 2.8 rule rejected normal birch crowns despite being in digging reach.
-      if(eyeDistance(q)>4.2){
+      if(!groundWoodHarvest&&eyeDistance(q)>4.2){
         if(onPillar()){
           if(!climbFor(q)){recoverTreePillar();approach(q);if(!climbFor(q))throw Failure("out_of_reach","当前柱线不能触及树枝");}
         }else{
@@ -214,10 +213,16 @@ J Engine::harvestTrees(const J& p){
       }
       if(mined%8==0)tool(true);
       if(!isLog(name(block(q,true)))){rejected.insert(q);continue;}
-      dig(q,!onPillar(),false,false);mined++;current=total();
-      // /dig collect can leave drops on ledges or at the old trunk. Only
-      // supplement pickup when the bag did not grow, avoiding a detour per log.
-      if(!onPillar()&&current<initial+mined&&mined%4==0)collectWood();
+      approachHarvest(q,true);
+      const std::string logType=name(block(q,true));
+      if(!isLog(logType)){rejected.insert(q);continue;}
+      const int before=count(inventory(),logType);
+      dig(q,!onPillar(),false,false);
+      if(count(inventory(),logType)<=before){
+        recoverTreePillar();
+        collectHarvestDrop(q,logType,before,true);
+      }
+      mined++;current=total();
       report("tree_harvest");
       if(mined%4==0)candidates.clear();
     }catch(const Failure&e){

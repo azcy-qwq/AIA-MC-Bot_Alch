@@ -20,9 +20,10 @@ J Engine::collectDrops(const J& p){
   auto found=api("getEntities",{{"radius",radius},{"types",J::array({"item"})}});auto entities=found.value("entities",J::array());
   if(!entities.is_array())throw Failure("protocol_error","掉落物扫描没有返回实体列表");
   const bool openAccess=p.value("openAccess",false)&&p.contains("near");
+  const bool surfaceOnly=p.value("surfaceOnly",false);
   const P near=openAccess?point(p["near"]):origin;
   std::vector<P> drops;std::set<P> seen;
-  for(auto entity:entities){if(!entity.contains("pos")||(!wanted.empty()&&!wanted.count(itemName(entity))))continue;P q=point(entity["pos"]);if(distance(q,origin)>radius+1||(openAccess&&distance(q,near)>3)||!seen.insert(q).second)continue;drops.push_back(q);}
+  for(auto entity:entities){if(!entity.contains("pos")||(!wanted.empty()&&!wanted.count(itemName(entity))))continue;P q=point(entity["pos"]);if(distance(q,origin)>radius+1||(openAccess&&(std::hypot(double(q[0]-near[0]),double(q[2]-near[2]))>3||q[1]>near[1]+3))||!seen.insert(q).second)continue;drops.push_back(q);}
   std::stable_sort(drops.begin(),drops.end(),[&](P a,P b){return std::abs(a[1]-origin[1])<std::abs(b[1]-origin[1])||(std::abs(a[1]-origin[1])==std::abs(b[1]-origin[1])&&distance(a,origin)<distance(b,origin));});
   auto walkToDrop=[&](P drop){
     std::vector<P> candidates{drop};
@@ -59,7 +60,8 @@ J Engine::collectDrops(const J& p){
       if(distance(point(status()["pos"]),q)>12.5)continue;
       try{
         progress("pickup_access_recovery",{{"target",jp(drop)}, {"route",jp(q)}, {"attempt",constructionAttempts}});
-        navigate(q,true);
+        if(surfaceOnly)approachHarvest(drop,true);
+        else navigate(q,true);
         if(stand(q)){
           rawMove(q);
           return true;
@@ -108,6 +110,15 @@ J Engine::collectDrops(const J& p){
     // A direct approach can fail for ordinary drops too. Give the bounded
     // construction path one chance to clear safe terrain or place support,
     // then retry the same drop instead of discarding it immediately.
+    if(openAccess&&!reached){
+      // Re-read after each short passage. A drop may be behind more than one obstruction.
+      for(int leg=0;leg<6&&!reached;leg++){
+        const P beforeMove=point(status()["pos"]);
+        if(!openResourceAccess(drop,surfaceOnly))break;
+        reached=walkToDrop(drop);
+        if(point(status()["pos"])==beforeMove)break;
+      }
+    }
     if(!reached&&constructiveApproach(drop))reached=walkToDrop(drop);
     if(!reached)skipped++;
     if(openAccess&&sum(inventory())>before)break;
@@ -116,4 +127,14 @@ J Engine::collectDrops(const J& p){
   progress("collect_drops",{{"visited",visited},{"skipped",skipped},{"gained",gained}});
   return {{"visited",visited},{"skipped",skipped},{"gained",gained}};
 }
+void Engine::collectHarvestDrop(P pos,const std::string& item,int before,bool surfaceOnly){
+  if(count(inventory(),item)>before)return;
+  const J pickup={{"types",J::array({item})},{"near",jp(pos)},{"radius",8},{"openAccess",true},{"surfaceOnly",surfaceOnly}};
+  for(int attempt=0;attempt<2;attempt++){
+    collectDrops(pickup);
+    if(count(inventory(),item)>before)return;
+  }
+  throw Failure("pickup_unconfirmed","方块已挖下，开路拾取后库存仍未增加",{{"pos",jp(pos)},{"item",item}});
+}
+
 }

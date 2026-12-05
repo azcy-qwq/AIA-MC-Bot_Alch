@@ -24,7 +24,7 @@ bool Engine::harvestOre(P ore){
   // ore, while approach() accepts a close but occluded position.
   auto first=status();P origin=point(first["pos"]);int cuts=0;std::set<P> tried;
   progress("ore_candidate",{{"pos",jp(ore)},{"sameLevel",std::abs(ore[1]-origin[1])<=2}});
-  bool triedVertical=false,approached=false,triedAccess=false;
+  bool triedVertical=false,triedAccess=false;
   const auto oreName=name(block(ore,true));
   std::string drop=oreName.rfind("deepslate_",0)==0?oreName.substr(10):oreName;
   static const std::map<std::string,std::string> drops={
@@ -39,23 +39,7 @@ bool Engine::harvestOre(P ore){
   while(true){
     try{
       const bool scaffold=state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false);
-      if(!scaffold&&!approached){
-        approached=true;
-        P feet=point(status()["pos"]);
-        std::vector<P> adjacent;
-        for(P d:dirs)adjacent.push_back(add(ore,d));
-        adjacent.push_back(add(ore,{0,-2,0}));
-        std::stable_sort(adjacent.begin(),adjacent.end(),[&](P a,P b){return distance(feet,a)<distance(feet,b);});
-        for(P q:adjacent){
-          if(q==feet)break;
-          if(distance(q,feet)>4||std::abs(q[1]-feet[1])>1||!stand(q))continue;
-          try{rawMove(q);break;}
-          catch(const Failure& e){
-            if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="no_path"&&e.code!="stalled")throw;
-          }
-        }
-        approach(ore,true);
-      }
+      approachHarvest(ore);
       tool(false,oreName);
       const P feet=point(status()["pos"]);
       const P floor=add(ore,{0,-1,0}),head=add(ore,{0,1,0});
@@ -143,6 +127,7 @@ bool Engine::harvestOre(P ore){
     progress("ore_pickup_unconfirmed",{{"pos",jp(ore)},{"item",drop}});
   }else if(state.contains("uncollectedOres"))state["uncollectedOres"].erase(key);
   save();
-  return after>before;
+  if(after<=before)throw Failure("pickup_unconfirmed","矿物已挖下，开路拾取后库存仍未增加",{{"pos",jp(ore)},{"item",drop}});
+  return true;
 }
 }

@@ -37,8 +37,9 @@ J Engine::gatherSurface(const J& goals,J& survey){
       if(protectedAt(harvest)){record["status"]="protected";continue;}
       record["status"]="pending";save();
       try{
-        approach(harvest,false,true,true);int before=count(currentInventory,"sugar_cane");
+        int before=count(inventory(),"sugar_cane");
         auto cutPlant=[&](){
+          approachHarvest(harvest,true);
           if(name(block(harvest,true))!="sugar_cane")return;
           if(name(block(add(harvest,{0,-1,0}),true))!="sugar_cane")throw Failure("unsafe_excavation","甘蔗根部已变化，不挖根");
           // Removing a non-solid plant cannot open a fluid-retaining wall.
@@ -54,8 +55,8 @@ J Engine::gatherSurface(const J& goals,J& survey){
           }
           if(!changed)throw;
         }
+        collectHarvestDrop(harvest,"sugar_cane",before,true);
         cut++;record["status"]="harvested";record["harvestedAt"]=wallms();
-        collectDrops({{"types",J::array({"sugar_cane"})},{"radius",6}});
         currentInventory=inventory();record["inventoryGain"]=count(currentInventory,"sugar_cane")-before;save();
         progress("surface_cane_harvested",{{"root",jp(root)},{"target",jp(harvest)},{"gained",record["inventoryGain"]},{"pos",status()["pos"]}});
       }catch(const Failure&e){if(!localFailure(e))throw;record["status"]="deferred";record["error"]=e.code;record["attemptedFrom"]=status()["pos"];save();progress("surface_resource_deferred",record);}
