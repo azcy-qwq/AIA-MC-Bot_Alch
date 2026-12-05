@@ -2,6 +2,8 @@
   "key.category.humantrace.spectator": "Alch 旁观控制",
   "key.humantrace.dig": "挖方块",
   "key.humantrace.place": "快速放置一个方块",
+  "key.humantrace.place_exact": "放置指定材料的方块",
+  "alch.item_id": "方块物品 ID（例如 obsidian）",
   "alch.place.target": "%s  |  %s\n放置坐标  %s\n材料  Alch 背包中的常用垫块",
   "key.humantrace.vein": "采矿脉",
   "key.humantrace.walk": "走到目标",

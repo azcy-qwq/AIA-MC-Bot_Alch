@@ -9,11 +9,16 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.neoforged.api.distmarker.Dist;
@@ -48,9 +53,11 @@ public final class SpectatorCommands {
             new Binding("dig", GLFW.GLFW_KEY_F7), new Binding("vein", GLFW.GLFW_KEY_F8),
             new Binding("walk", GLFW.GLFW_KEY_F9), new Binding("tunnel", GLFW.GLFW_KEY_F10),
             new Binding("place", GLFW.GLFW_KEY_INSERT),
+            new Binding("place_exact", GLFW.GLFW_KEY_HOME),
             new Binding("selection", GLFW.GLFW_KEY_F12), new Binding("release", GLFW.GLFW_KEY_END));
     private static final List<String> SELECTIONS = List.of("look", "here", "below");
     private static int selected;
+    private static String lastMaterial = "obsidian";
 
     @SubscribeEvent
     public static void registerKeys(RegisterKeyMappingsEvent event) {
@@ -108,6 +115,8 @@ public final class SpectatorCommands {
         if (sending) return say("上一条指令还在提交中");
         if (!player.isSpectator()) return say("请先进入旁观模式");
         var level = client.level;
+        boolean pickMaterial = operation.equals("place_exact");
+        boolean placing = pickMaterial || operation.equals("place");
         JsonObject body = new JsonObject();
         Component summary;
         if (operation.equals("release")) {
@@ -120,7 +129,7 @@ public final class SpectatorCommands {
                 var ray = player.pick(128, 1.0F, false);
                 if (!(ray instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK)
                     return say("准星 128 格内没有指中方块");
-                target = operation.equals("walk") || operation.equals("place")
+                target = operation.equals("walk") || placing
                         ? hit.getBlockPos().relative(hit.getDirection()) : hit.getBlockPos();
             }
             if (!client.level.hasChunkAt(target)) return say("目标区块尚未加载");
@@ -131,12 +140,25 @@ public final class SpectatorCommands {
             JsonArray pos = new JsonArray();
             pos.add(target.getX()); pos.add(target.getY()); pos.add(target.getZ());
             body.addProperty("mode", "spectator");
-            body.addProperty("operation", operation);
+            body.addProperty("operation", placing ? "place" : operation);
             body.addProperty("dimension", client.level.dimension().identifier().toString().replaceFirst("^minecraft:", ""));
-            if (operation.equals("place")) {
+            if (placing) {
                 if (item != null) body.addProperty("item", item);
             } else body.addProperty("block", block);
             body.add("target", pos);
+            if (pickMaterial) {
+                var location = Component.literal(level.dimension().identifier() + "   " + target.toShortString());
+                client.setScreen(new MaterialScreen(location, material -> {
+                    if (client.player != player || client.level != level || !player.isSpectator()) {
+                        say("旁观状态或世界已改变，请重新选点");
+                        return;
+                    }
+                    lastMaterial = material;
+                    body.addProperty("item", material);
+                    if (!sending) send(client, body);
+                }));
+                return 1;
+            }
             summary = operation.equals("place")
                     ? Component.translatable("alch.place.target", Component.translatable("alch.selection." + selection),
                             level.dimension().identifier().toString(), target.toShortString())
@@ -156,6 +178,51 @@ public final class SpectatorCommands {
                     summary, Component.translatable("alch.send"), Component.translatable("gui.cancel")));
         } else send(client, body);
         return 1;
+    }
+
+    private static final class MaterialScreen extends Screen {
+        private final Component location;
+        private final java.util.function.Consumer<String> submit;
+        private EditBox field;
+        private String draft = lastMaterial;
+
+        MaterialScreen(Component location, java.util.function.Consumer<String> submit) {
+            super(Component.translatable("key.humantrace.place_exact"));
+            this.location = location;
+            this.submit = submit;
+        }
+
+        private String material(String text) {
+            var id = Identifier.tryParse(text.trim());
+            if (id == null || !id.getNamespace().equals("minecraft") || !BuiltInRegistries.ITEM.containsKey(id)
+                    || !(BuiltInRegistries.ITEM.getValue(id) instanceof BlockItem)) return null;
+            return id.getPath();
+        }
+
+        @Override protected void init() {
+            int x = width / 2 - 100, y = height / 2;
+            field = addRenderableWidget(new EditBox(font, x, y - 10, 200, 20, Component.translatable("alch.item_id")));
+            field.setMaxLength(96);
+            field.setValue(draft);
+            Button sendButton = addRenderableWidget(Button.builder(Component.translatable("alch.send"), button -> {
+                String chosen = material(field.getValue());
+                if (chosen == null) return;
+                onClose();
+                submit.accept(chosen);
+            }).bounds(x, y + 19, 98, 20).build());
+            addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
+                    .bounds(x + 102, y + 19, 98, 20).build());
+            sendButton.active = material(draft) != null;
+            field.setResponder(value -> { draft = value; sendButton.active = material(value) != null; });
+            setInitialFocus(field);
+        }
+
+        @Override public void render(GuiGraphics graphics, int mx, int my, float delta) {
+            super.render(graphics, mx, my, delta);
+            graphics.drawCenteredString(font, title, width / 2, height / 2 - 59, 0xffffffff);
+            graphics.drawCenteredString(font, location, width / 2, height / 2 - 43, 0xffffffff);
+            graphics.drawString(font, Component.translatable("alch.item_id"), width / 2 - 100, height / 2 - 24, 0xffdddddd);
+        }
     }
 
     private static void send(Minecraft client, JsonObject body) {
