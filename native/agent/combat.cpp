@@ -49,7 +49,7 @@ J assess(const J& snap){
   else if(s.value("on_fire",false)){kind="fire";priority=90;}
   else if(s.contains("velocity")&&s["velocity"].is_array()&&s["velocity"][1].get<double>()<-10&&!s.value("on_ground",false)){kind="fall";priority=90;}
   else if(s.value("in_water",false)){kind="water_exit";priority=85;}
-  else if(s.value("health",20.0)<=5
+  else if(s.value("health",20.0)<=5.0
       &&(closest<10||ranged||!healingDeferred(s,snap.value("nativeCombat",J::object())))){kind="low_health";priority=80;}
   else if(creeper){kind="creeper";priority=78;}
   else if(close>=2||near>=3){kind="surrounded";priority=82;}

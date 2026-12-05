@@ -309,7 +309,7 @@ test("crafting failure retains the temporary bench and its persistent location",
     await assert.rejects(bridge.run("workshop", workshopJob).promise, /simulated crafting failure/);
     assert.ok(hasBench());assert.ok(!events.includes("dig"));
     const saved = JSON.parse(await readFile(bridge.stateFile, "utf8"));
-    assert.equal(saved.temporaryWorkbench.dimension, "overworld");
+    assert.deepEqual(saved.temporaryFacilities["overworld:crafting_table"].pos, [1, 64, 0]);
   });
 });
 
@@ -384,7 +384,7 @@ test("workstation approach tries another side after its closest standing cell is
   });
 });
 
-test("base resumes its saved height and dimensions and leaves a usable two-block doorway", async () => {
+test("base construction remains retired after task removal", async () => {
   let pos = [0.5, 67, 0.5];const placed = new Map();
   const stock = { cobblestone: 128, crafting_table: 1, furnace: 1, chest: 1 };
   await fixture({ async request(url, { body = {} } = {}) {
@@ -395,18 +395,11 @@ test("base resumes its saved height and dimensions and leaves a usable two-block
     if (url === "/place") { placed.set(body.pos.join(","), body.item);stock[body.item]--;return { ok: true, result: {} }; }
     throw new Error(`unexpected ${url}`);
   } }, async bridge => {
-    const outcome = await bridge.run("build_base", { name: "checkpoint", width: 9, depth: 9 }).promise;
-    assert.deepEqual(outcome.result.min, [-2, 63, -2]);
-    assert.deepEqual(outcome.result.max, [2, 66, 2]);
-    assert.deepEqual(outcome.result.entrance, [2, 64, 0]);
-    assert.deepEqual(outcome.result.exit, [3, 64, 0]);
-    assert.ok(!placed.has("2,64,0") && !placed.has("2,65,0"));
-    assert.ok(!placed.has("1,64,0"), "furniture must not block the door route");
-    assert.deepEqual(pos, [3.5, 64, 0.5], "the completed house script must leave the bot outside the doorway");
+    await assert.rejects(bridge.run("build_base", { name: "checkpoint", width: 9, depth: 9 }).promise, { code: "unknown_script" });
   }, { anchors: {}, routes: {}, workareas: [], baseBuilds: { checkpoint: { center: [0, 64, 0], floorY: 63, width: 5, depth: 5, wallHeight: 3, material: "cobblestone", phase: "walls", complete: false, dimension: "overworld" } } });
 });
 
-test("base repairs a previously sealed entrance through its protected shell and exits", async () => {
+test("retired base repair does not mutate a saved workarea", async () => {
   let pos = [0.5, 64, 0.5];
   const blocked = new Set(["2,64,0", "2,65,0", "3,64,0"]);
   const facilities = new Map([["1,64,1", "crafting_table"], ["1,64,-1", "furnace"], ["-1,64,1", "chest"]]);
@@ -423,12 +416,8 @@ test("base repairs a previously sealed entrance through its protected shell and 
     if (url === "/move_to") { pos = [body.x, body.y, body.z];return { ok: true, result: { pos } }; }
     throw new Error(`unexpected ${url}`);
   } }, async bridge => {
-    const outcome = await bridge.run("build_base", { name: "checkpoint" }).promise;
-    assert.deepEqual(outcome.result.entrance, [2, 64, 0]);
-    assert.deepEqual(outcome.result.exit, [3, 64, 0]);
-    assert.deepEqual([...blocked], []);
-    assert.deepEqual(pos, [3.5, 64, 0.5]);
-    assert.equal(outcome.state.baseBuilds.checkpoint.complete, true);
+    await assert.rejects(bridge.run("build_base", { name: "checkpoint" }).promise, { code: "unknown_script" });
+    assert.deepEqual([...blocked], ["2,64,0", "2,65,0", "3,64,0"]);
   }, saved);
 });
 

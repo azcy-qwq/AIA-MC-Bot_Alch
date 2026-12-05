@@ -11,8 +11,8 @@ async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, 
   let sections = { input, fuel, output }, loaded = false, placed = !carried;
   await writeFile(stateFile, JSON.stringify({ ...saved, workareas: saved.workareas || [], anchors: {}, routes: {} }));
   const api = { async request(url, { body = {} } = {}) {
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, pos: [0.5, 64, 0.5], dimension: "overworld", health: 20 } };
-    if (url === "/inventory") return { ok: true, result: { items: Object.entries(values).filter(([, count]) => count > 0).map(([name, count]) => ({ name, count })), empty_slots: 20 } };
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, pos: [0.5, 64, 0.5], dimension: "overworld", health: 20, held: values.stone_pickaxe ? { name: "stone_pickaxe", count: 1, slot: 36 } : null } };
+    if (url === "/inventory") return { ok: true, result: { items: Object.entries(values).filter(([name, count]) => count > 0 && name !== "stone_pickaxe").map(([name, count]) => ({ name, count })), held: values.stone_pickaxe ? { name: "stone_pickaxe", count: 1, slot: 36 } : null, empty_slots: 20 } };
     if (url === "/find_blocks") return { ok: true, result: { blocks: placed ? [{ pos: furnace, name: "furnace" }] : [] } };
     if (url === "/get_block") return { ok: true, result: { name: placed && body.pos.join(",") === furnace.join(",") ? "furnace" : body.pos[1] < 64 ? "stone" : "air" } };
     if (url === "/place") { assert.deepEqual(body.pos, furnace);assert.equal(values.furnace, 1);values.furnace--;placed = true;return { ok: true, result: {} }; }
@@ -61,7 +61,7 @@ test("native smelting resumes loaded ore with no duplicate input or fuel request
 });
 
 test("native smelting accepts an output name, places a carried furnace and checks actual inputs", async () => {
-  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1 }, carried: true }, async ({ bridge, puts, digs, values }) => {
+  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1, stone_pickaxe: 1 }, carried: true }, async ({ bridge, puts, digs, values }) => {
     const outcome = await bridge.run("workshop", { mode: "smelt", item: "iron_ingot", count: 3 }).promise;
     assert.equal(outcome.result.smelted, "iron_ingot", JSON.stringify(outcome));
     assert.equal(values.iron_ingot, 3);assert.equal(values.furnace, 1);assert.equal(digs.length, 1);

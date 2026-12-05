@@ -43,7 +43,13 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   } });
   const executor = new NativeExecutor({ bridge, eventBus });
   const llm = new OpenAICompatibleProvider({ ...config.llm, ...config.sessionBudget, onTrace: trace => eventBus.emit("llm-trace", trace) });
-  const provider = new AIProvider(strategyProvider || llm, {
+  // Small test and local adapters historically exposed only createPlan. Keep
+  // them usable for the strategic pass while the production provider exposes
+  // the explicit createStrategy method.
+  const backend = strategyProvider && !strategyProvider.createStrategy && typeof strategyProvider.createPlan === "function"
+    ? { ...strategyProvider, createStrategy: args => strategyProvider.createPlan(args) }
+    : strategyProvider || llm;
+  const provider = new AIProvider(backend, {
     fallbackProvider: llm,
     onTrace: trace => eventBus.emit("ai-provider-trace", trace)
   });
@@ -265,11 +271,13 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       const outcome = result?.outcome?.result;
       if (outcome && !outcome.warning) eventBus.emit("death-loot-recovery-complete", { ...outcome, target: death.pos });
       return result;
-    })().catch(error => eventBus.emit("runtime-warning", { type: "death-recovery", error: { message: error.message, code: error.code } })).finally(() => {
+    })().catch(error => eventBus.emit("runtime-warning", { type: "death-recovery", error: { message: error.message, code: error.code } })).finally(async () => {
       if (deathEvent === death) deathEvent = null;
       deathRecovery = null;
       tacBusy = false;
       if (stopped || deathEvent || !worldModel.latest.status?.alive) return;
+      await strategy.replan(worldModel.latest, { force: true, distribution: distribution.currentPlan })
+        .catch(error => eventBus.emit("runtime-warning", { type: "respawn-planning", error: { message: error.message, code: error.code } }));
       executor.resume();
       eventBus.emit("respawned", { status: worldModel.latest.status });
       scheduleQueueEmptyRecheck();
@@ -311,7 +319,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       });
       reflectionTimer=setInterval(() => reflection.summarize(input()).catch(() => {}), config.intervals.reflectionMs || 180000);
       lastStrategicPhase = estimateEarlySurvivalProgress({ environment: worldModel.latest, nativeState: executor.nativeState, progressLedger: progressSnapshot() }).currentIndex;
-      strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => eventBus.emit("strategic-error", { error }));
+      await strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => {
+        eventBus.emit("runtime-warning", { type: "initial-planning", error: { message: error.message, code: error.code } });
+        return null;
+      });
       if (worldModel.latest.status?.alive && worldModel.latest.status?.ready) await recoverPendingDeath(worldModel.latest);
       await distribute(false);
       eventBus.emit("started", { username: config.api.username });
