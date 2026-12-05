@@ -67,7 +67,16 @@
       </div>
       <article class="panel compact-panel"><div class="panel-head"><h2>调用树</h2><span class="tag">运行时 → 层 → 脚本 / 模型 → API</span></div><div id="call-tree" class="call-tree"><div class="empty">等待调用记录</div></div></article>
       <div class="reflection-grid">
-        <article class="panel"><div class="panel-head"><h2>调试提示</h2><span class="tag">附加给 Distribution</span></div><p class="helper-text">写下当前实验假设、已知限制或希望下一轮任务分发优先验证的事项。</p><div class="hint-form"><textarea id="debug-hint-input" rows="3" placeholder="例如：当前目标是找铁矿，不要继续采集普通石头。"></textarea><button class="start-button" id="send-debug-hint">加入提示</button></div><div class="hint-list" id="debug-hints"><div class="empty">尚无人工提示</div></div></article>
+        <article class="panel">
+          <div class="panel-head"><h2>调试指令与提示</h2><span class="tag" id="debug-control-mode"></span></div>
+          <p class="helper-text">接管会让 DeepSeek 将指令转为任务，替换普通工作队列。只保存提示可供后续规划参考。</p>
+          <div class="hint-form"><textarea id="debug-hint-input" aria-label="调试指令或提示" rows="3" maxlength="4000" placeholder="例如：沿当前矿道向下再挖三阶。"></textarea></div>
+          <p><button type="button" class="start-button" data-operator="control" data-debug-panel>接管并执行</button>
+            <button type="button" class="control-button" id="send-debug-hint">仅保存提示</button>
+            <button type="button" class="quiet-button" data-operator="release" data-debug-panel>交回自动</button></p>
+          <p class="helper-text" id="debug-input-result" role="status" aria-live="polite"></p>
+          <div class="hint-list" id="debug-hints"><div class="empty">尚无人工提示</div></div>
+        </article>
       </div>
     </section>
 

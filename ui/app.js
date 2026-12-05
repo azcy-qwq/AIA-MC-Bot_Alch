@@ -136,20 +136,20 @@ $("#stop-agent").addEventListener("click", async () => {
 });
 $("#send-debug-hint").addEventListener("click", async () => {
   const input = $("#debug-hint-input");
-  const button = $("#send-debug-hint");
   if (!input.value.trim()) return;
-  button.disabled = true;
+  setOperatorBusy(true);
   try {
     const response = await fetch("/api/debug/hints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: input.value.trim() }) });
     const body = await readResponse(response);
     if (!response.ok || body.ok === false) throw new Error(body.error || `添加失败 (${response.status})`);
     input.value = "";
+    $("#debug-input-result").textContent = "提示已保存。当前任务继续执行。";
     await poll();
   } catch (error) {
     input.setCustomValidity(error.message);
     input.reportValidity();
     input.setCustomValidity("");
-  } finally { button.disabled = false; }
+  } finally { setOperatorBusy(false); }
 });
 $("#run-reflection").addEventListener("click", async event => {
   const button = event.currentTarget;
@@ -165,28 +165,37 @@ $("#run-reflection").addEventListener("click", async event => {
 });
 
 const operatorButtons = [...document.querySelectorAll("[data-operator]")];
+function setOperatorBusy(busy) {
+  for (const button of operatorButtons) button.disabled = busy;
+  $("#send-debug-hint").disabled = busy;
+}
 for (const button of operatorButtons) button.addEventListener("click", async () => {
   const mode = button.dataset.operator;
-  const input = $("#operator-text");
-  const output = $("#operator-output");
+  const debugPanel = button.hasAttribute("data-debug-panel");
+  const input = $(debugPanel ? "#debug-hint-input" : "#operator-text");
+  const output = $(debugPanel ? "#debug-input-result" : "#operator-output");
   if (mode !== "release" && !input.value.trim()) {
     output.textContent = "请先输入问题或指令。";
     input.focus();
     return;
   }
-  operatorButtons.forEach(item => { item.disabled = true; });
+  setOperatorBusy(true);
   output.textContent = mode === "release" ? "正在交回自动分发…" : "等待 DeepSeek 回复…";
   try {
     const response = await fetch("/api/debug/operator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, text: input.value.trim() }) });
     const result = await readResponse(response);
     if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    const lines = [result.model, result.reply].filter(Boolean);
+    const actions = result.plan?.tasks.flatMap(task => task.actions.map(action => action.type));
+    const receipt = actions?.length ? `已加入队列：${actions.join(" → ")}。进度见工作队列和运行时间轴。` :
+      mode === "control" ? "本次接管没有动作入队。" : "";
+    const lines = [receipt, result.reply].filter(Boolean);
+    if (!debugPanel && result.model) lines.unshift(result.model);
     if (result.strategy) lines.push(JSON.stringify(result.strategy, null, 2));
-    if (result.plan) lines.push(JSON.stringify(result.plan.tasks, null, 2));
+    if (result.plan && !debugPanel) lines.push(JSON.stringify(result.plan.tasks, null, 2));
     output.textContent = lines.join("\n\n");
     await poll();
   } catch (error) { output.textContent = error.message; }
-  finally { operatorButtons.forEach(item => { item.disabled = false; }); }
+  finally { setOperatorBusy(false); }
 });
 
 document.querySelectorAll(".tab").forEach(button => button.addEventListener("click", () => {
@@ -534,6 +543,7 @@ function renderTac(state) {
 
 function render(state) {
   $("#operator-mode").textContent = state.status === "stopped" ? "Bot 已停止" : state.operatorManual ? "人工接管中" : "自动分发";
+  $("#debug-control-mode").textContent = $("#operator-mode").textContent;
   render.lastState = state;
   renderSessionControls(state);
   const chatToggle = $("#chat-enabled");
