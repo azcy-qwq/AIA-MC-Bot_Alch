@@ -110,6 +110,7 @@ class Engine {
   std::optional<P> floorHarvestStand(P target,const J& current);
   void recoverOreScaffold();
   void illuminate(P feet,P heading=P{0,0,0});
+  void illuminate(P feet,P heading,const J& current,const J* knownInventory);
   std::optional<P> trialChamberMarker(P feet);
   void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true,bool ironWork=false,std::optional<P> origin=std::nullopt); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false,bool surfaceOnly=false,bool resourceAccess=false);

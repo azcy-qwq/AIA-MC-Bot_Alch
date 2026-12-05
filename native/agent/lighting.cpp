@@ -1,9 +1,11 @@
 #include "engine.hpp"
 namespace mc {
 void Engine::illuminate(P feet,P heading){
+  illuminate(feet,heading,status(false),nullptr);
+}
+void Engine::illuminate(P feet,P heading,const J& current,const J* knownInventory){
   auto& lights=state["mineLighting"];
   if(!lights.is_object())lights=J::object();
-  const auto current=status(false);
   if(point(current["pos"])!=feet)return;
   const auto blockLight=current.value("block_light",J());
   const auto skyLight=current.value("sky_light",J());
@@ -21,7 +23,7 @@ void Engine::illuminate(P feet,P heading){
     if(distance(pos,feet)<=(blockLight.is_number()?(recentlyPlaced?2:0):7)&&isLight(block(pos,true)))return;
   }
 
-  auto inv=inventory();int torches=count(inv,"torch");
+  const auto inv=knownInventory?*knownInventory:inventory();int torches=count(inv,"torch");
   const int fuel=count(inv,"coal")+count(inv,"charcoal");
   const int reserve=heading==P{0,0,0}?1:24;
   if(torches==0&&fuel>reserve){

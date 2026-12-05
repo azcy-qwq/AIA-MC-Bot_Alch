@@ -258,7 +258,8 @@ J Engine::fishbone(const J& p){
     }
     return {{"stopReason",count(inventory(),"raw_iron")>=goal?"target_reached":"lane_complete"},{"completed",advanced},{"pos",jp(feet)}};
   }
-  const bool canExploreCaves=hasCaveArmor(inventory());
+  const auto initialInventory=inventory();
+  const bool canExploreCaves=hasCaveArmor(initialInventory);
   const bool avoidCaves=p.value("avoidCaves",true)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
@@ -280,16 +281,48 @@ J Engine::fishbone(const J& p){
     if(count(inv,"diamond")<required)return false;
     progress("mining_goal_ready",{{"goal","diamond_armor"},{"availableDiamonds",count(inv,"diamond")},{"requiredDiamonds",required},{"laneId",lane}});return true;
   };
+  // Reuse observations only within an unchanged step. A slow read-only scan
+  // can also outlive an observation, even without a bot action.
+  constexpr int maxObservationAgeMs=1000;
+  int statusOp=-1,inventoryOp=-1,checkedOp=-1;
+  long long statusAt=0,inventoryAt=0,checkedAt=0;
+  J liveStatus,liveInventory;
+  auto fresh=[&](int op,long long at){return op==operations&&clockms()-at<maxObservationAgeMs;};
+  auto stepStatus=[&]() -> const J& {
+    if(!fresh(statusOp,statusAt)){
+      liveStatus=status();statusOp=operations;statusAt=clockms();
+    }
+    return liveStatus;
+  };
+  auto stepInventory=[&]() -> const J& {
+    if(!fresh(inventoryOp,inventoryAt)){
+      liveInventory=inventory();inventoryOp=operations;inventoryAt=clockms();
+    }
+    return liveInventory;
+  };
   auto terminated=[&](){
     if(!stopReason.empty())return true;
-    try{status();}
+    if(fresh(checkedOp,checkedAt)&&fresh(statusOp,statusAt)&&fresh(inventoryOp,inventoryAt))return false;
+    try{stepStatus();}
     catch(const Failure& e){if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"){stopReason="danger";return true;}throw;}
-    if(stopWhen.count("no_tool")||stopWhen.count("inventory_full")){auto inv=inventory();if(armorMaterialsReady(inv)){stopReason="target_reached";return true;}inv=tidyMiningInventory(inv);if(inv.value("empty_slots",1)>0)inv=maintainMiningTools(inv);if(stopWhen.count("inventory_full")&&inv.value("empty_slots",1)<=0){stopReason="inventory_full";return true;}if(stopWhen.count("no_tool")){bool hasPick=false;for(auto tier:{"netherite","diamond","iron","stone","wooden","golden"})if(count(inv,std::string(tier)+"_pickaxe")>0)hasPick=true;if(!hasPick){stopReason="no_tool";return true;}}}
+    auto inv=stepInventory();
+    if(armorMaterialsReady(inv)){stopReason="target_reached";return true;}
+    inv=tidyMiningInventory(inv);
+    if(inv.value("empty_slots",1)>0)inv=maintainMiningTools(inv);
+    if(inv.value("empty_slots",1)<=0){stopReason="inventory_full";return true;}
+    bool hasPick=false;
+    for(auto tier:{"netherite","diamond","iron","stone","wooden","golden"})
+      if(count(inv,std::string(tier)+"_pickaxe")>0)hasPick=true;
+    if(!hasPick){stopReason="no_tool";return true;}
+    checkedOp=operations;checkedAt=clockms();
     return false;
   };
   if(state["fishboneRoutes"].contains(label)&&state["fishboneRoutes"][label].is_object())v=point(state["fishboneRoutes"][label].value("direction",J::array()));else if(p.contains("direction"))v=direction(p);else {double yaw=initialStatus.value("yaw",0.0);v={int(std::lround(-std::sin(yaw))),0,int(std::lround(std::cos(yaw)))};if(std::abs(v[0])+std::abs(v[2])!=1)v={0,0,1};}
   static const std::vector<std::string> oreDrops={"coal","raw_iron","raw_copper","raw_gold","redstone","lapis_lazuli","diamond","emerald","quartz"};
-  auto oreCount=[&](){auto inv=inventory();int sum=9*(count(inv,"redstone_block")+count(inv,"lapis_block"));for(const auto& name:oreDrops)sum+=count(inv,name);return sum;};int startingOreCount=oreCount();auto oreMined=[&](){return std::max(0,oreCount()-startingOreCount);};auto needsMore=[&](){return !terminated();};
+  auto oreCount=[&](const J& inv){int sum=9*(count(inv,"redstone_block")+count(inv,"lapis_block"));for(const auto& name:oreDrops)sum+=count(inv,name);return sum;};
+  const int startingOreCount=oreCount(initialInventory);
+  auto oreMined=[&](){return std::max(0,oreCount(stepInventory())-startingOreCount);};
+  auto needsMore=[&](){return !terminated();};
 
   auto& saved=state["fishboneRoutes"][label];const bool same=saved.is_object()&&saved.value("dimension",dimension)==dimension&&saved.value("direction",jp(v))==jp(v);
   // Before any lane cell has been excavated, its origin is provisional.
@@ -333,7 +366,7 @@ J Engine::fishbone(const J& p){
   auto completedWork=[&](){int n=mainStep;for(const auto& b:saved.value("branches",J::array()))if(b.contains("hub")&&b.contains("end"))n+=std::min(branch,int(std::lround(distance(point(b["hub"]),point(b["end"])))));return n;};
   const int initialWork=completedWork();
   auto localBoundary=[&](const Failure& e){return std::set<std::string>{"open_space_ahead","unsafe_excavation","falling_block_risk","unsafe_navigation","protected_workarea","trial_chamber_boundary"}.count(e.code)>0;};
-  const auto continueLane=[&](P next){ corridor(next,"",!avoidCaves,true); };
+  const auto continueLane=[&](P next){corridor(next,"",!avoidCaves,true,false,point(stepStatus()["pos"]));};
   auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);fields["mainStep"]=mainStep;fields["dimension"]=dimension;progress(phase,fields);};
   timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)},{"direction",jp(v)},{"resumeParams",{{"laneId",lane},{"direction",jp(v)}}}});
   auto exploreDetour=[&](P checkpoint){
@@ -344,9 +377,11 @@ J Engine::fishbone(const J& p){
   bool swept=false;P lastSweep{};int sweptAt=-1;
   auto sweepNearby=[&](P returnTo){
     if((swept&&lastSweep==returnTo&&sweptAt==blocksDug)||terminated())return;
-    if(point(status(false)["pos"])!=returnTo)restoreMiningPosition(returnTo);
+    if(point(stepStatus()["pos"])!=returnTo)restoreMiningPosition(returnTo);
     exploreDetour(returnTo);
-    illuminate(returnTo,v);swept=true;lastSweep=returnTo;sweptAt=blocksDug;
+    const auto& current=stepStatus();
+    illuminate(returnTo,v,current,fresh(inventoryOp,inventoryAt)?&liveInventory:nullptr);
+    swept=true;lastSweep=returnTo;sweptAt=blocksDug;
   };
   sweepNearby(saved.contains("lastPos")?point(saved["lastPos"]):mainEnd);
   // Complete a recorded stretch and its branches before extending the same
@@ -355,7 +390,7 @@ J Engine::fishbone(const J& p){
   const bool resumeBranches=saved.value("phase",std::string("main"))=="branches"||(mainStep>=32&&branchHub<=mainStep);
   const int stretchEnd=resumeBranches?mainStep:std::min(length,((mainStep/32)+1)*32);
   for(int i=mainStep+1;!saved.value("mainFinished",false)&&i<=stretchEnd&&needsMore();i++){
-    P hub=add(origin,{v[0]*i,0,v[2]*i});if(point(status(false)["pos"])!=mainEnd)navigate(mainEnd);sweepNearby(mainEnd);if(!needsMore())break;
+    P hub=add(origin,{v[0]*i,0,v[2]*i});if(point(stepStatus()["pos"])!=mainEnd)navigate(mainEnd);sweepNearby(mainEnd);if(!needsMore())break;
     try{continueLane(hub);}catch(const Failure&e){
       if(localBoundary(e)){
         saved["mainFinished"]=true;saved["mainBlocked"]={{"code",e.code},{"pos",jp(hub)},{"details",e.details},{"at",wallms()}};saved["phase"]="branches";save();
@@ -405,7 +440,7 @@ J Engine::fishbone(const J& p){
   if(!needsMore()||(saved.value("mainFinished",false)&&branchHub>mainStep))break;
   saved["phase"]="main";save();
   }
-  P endpoint=saved.contains("lastPos")?point(saved["lastPos"]):mainEnd;if(stopReason=="target_reached")restoreMiningPosition(endpoint);state["anchors"][label+":origin"]={{"pos",jp(origin)},{"dimension",dimension},{"verifiedAt",wallms()}};state["anchors"][label+":end"]={{"pos",jp(mainEnd)},{"dimension",dimension},{"verifiedAt",wallms()}};saved["lastPos"]=jp(endpoint);const bool laneComplete=saved.value("mainFinished",false)&&saved.value("branchHub",branchHub)>mainStep;if(laneComplete)saved["phase"]="complete";save();if(stopReason.empty())stopReason=laneComplete?"lane_complete":"resume_required";return {{"laneId",lane},{"completed",done},{"origin",jp(origin)},{"mainEnd",jp(mainEnd)},{"currentPos",jp(endpoint)},{"oresCollected",oreMined()},{"targetReached",laneComplete},{"stopReason",stopReason},{"route",saved}};
+  P endpoint=saved.contains("lastPos")?point(saved["lastPos"]):mainEnd;if(stopReason=="target_reached")restoreMiningPosition(endpoint);state["anchors"][label+":origin"]={{"pos",jp(origin)},{"dimension",dimension},{"verifiedAt",wallms()}};state["anchors"][label+":end"]={{"pos",jp(mainEnd)},{"dimension",dimension},{"verifiedAt",wallms()}};saved["lastPos"]=jp(endpoint);const bool laneComplete=saved.value("mainFinished",false)&&saved.value("branchHub",branchHub)>mainStep;if(laneComplete)saved["phase"]="complete";save();inventoryOp=-1;if(stopReason.empty())stopReason=laneComplete?"lane_complete":"resume_required";return {{"laneId",lane},{"completed",done},{"origin",jp(origin)},{"mainEnd",jp(mainEnd)},{"currentPos",jp(endpoint)},{"oresCollected",oreMined()},{"targetReached",laneComplete},{"stopReason",stopReason},{"route",saved}};
 }
 J Engine::collectSeeds(const J& p){
   const int initial=count(inventory(),"wheat_seeds");

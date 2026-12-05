@@ -10,7 +10,9 @@ async function scenario(options, run) {
   const counts = { stone_pickaxe: 1, iron_pickaxe: 1, cobblestone: 48, cobbled_deepslate: 192, diamond: 2, raw_iron: 5, bread: 62, ...options.counts };
   const world = { pos: [.5, 64, .5], held: "iron_pickaxe", empty: options.empty ?? 0, drops: [], droppedEntities: [], digs: [], looks: [], equips: [], crafts: [], dug: new Set(), progress: [] };
   const key = p => p.join(",");
+  const calls = [];
   const api = { async request(url, { body = {} } = {}) {
+    if (options.trace) calls.push({ url, pos: body.pos });
     if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, dimension: "overworld", pos: world.pos, yaw: 0, held: { name: world.held, count: 1, slot: 36 } } };
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(counts).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, ...(name === "iron_pickaxe" ? { durability_used: options.ironUsed ?? 0 } : name === "diamond_pickaxe" ? { durability_used: options.diamondUsed ?? 0 } : {}) })), armor: options.armor || {}, empty_slots: world.empty } };
     if (url === "/get_block") {
@@ -49,17 +51,28 @@ async function scenario(options, run) {
       if (body.collect) for (const item of world.droppedEntities) if (!item.collected && Math.hypot(...item.pos.map((p, i) => p - body.pos[i])) <= 4) { counts[item.item] += item.count; item.collected = true; world.empty = 0; }
       world.dug.add(key(body.pos)); world.digs.push({ ...body, held: world.held });
       if (options.fillAfterDig && world.digs.length === 1) { world.empty = 0; counts.tuff = 1; }
-      return { ok: true, result: { tool: world.held } };
+      return { ok: true, result: { tool: world.held, ...(options.trace ? {dug:"deepslate"} : {}) } };
     }
-    if (url === "/move_to") { world.pos = [body.x, body.y, body.z]; return { ok: true, result: {} }; }
+    if (url === "/move_to") { world.pos = [body.x, body.y, body.z]; return { ok: true, result: options.trace ? {pos:world.pos} : {} }; }
     throw new Error(`unexpected ${url}`);
   } };
   const bridge = new NativeBridge({ api, executable: process.env.NATIVE_TEST_EXE, stateFile: path.join(dir, "state.json") });
   if (options.unloadedBench) await writeFile(bridge.stateFile, JSON.stringify({ anchors: {}, routes: {}, workareas: [], facilityCache: { "overworld:crafting_table": [-2,64,0] } }));
   if (options.session) await writeFile(path.join(dir, "debug-session.json"), JSON.stringify({ active: true, deadline: Date.now()+60000, goal: "tactical-then-diamond-armor-portal" }));
-  try { const out = await bridge.run("fishbone_mine", { laneId: "kept-lane", direction: "x", length: 1 }, { onProgress: p => world.progress.push(p) }).promise; await run(out, world, counts); }
+  try { const out = await bridge.run("fishbone_mine", { laneId: "kept-lane", direction: "x", length: options.length ?? 1 }, { onProgress: p => world.progress.push(p) }).promise; await run(out, world, counts, calls); }
   finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 }
+
+test("fishbone shares status and inventory checks between consecutive rock faces", async () => {
+  await scenario({ empty:20, length:2, trace:true }, (out,world,counts,calls) => {
+    assert.equal(out.result.stopReason,"lane_complete");
+    const first=calls.findIndex(c=>c.url==="/dig" && c.pos.join(",")==="1,64,0");
+    const second=calls.findIndex(c=>c.url==="/dig" && c.pos.join(",")==="2,65,0");
+    assert.ok(first>=0 && second>first);
+    const reads=calls.slice(first+1,second).filter(c=>["/status","/inventory"].includes(c.url));
+    assert.ok(reads.length<=4,reads.map(c=>c.url).join(", "));
+  });
+});
 
 test("fishbone discovers and harvests a diamond below a one-high connected side slot", async () => {
   await scenario({empty:20,lowPocket:true},(out,world,counts)=>{
