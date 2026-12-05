@@ -36,19 +36,38 @@ bool Engine::harvestOre(P ore){
   const J pickup={{"types",J::array({drop,oreName})},{"radius",8},{"near",jp(ore)},{"openAccess",true}};
   const auto stock=[&](){auto inv=inventory();return count(inv,drop)+(drop==oreName?0:count(inv,oreName));};
   const int before=stock();
+  bool firstAttempt=true;
+  bool triedOverhead=false;
   while(true){
     try{
       const bool scaffold=state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false);
-      approachHarvest(ore);
+      const auto current=firstAttempt?first:status();
+      firstAttempt=false;
+      const auto pos=current.at("pos");
+      const P standAt=point(pos);
+      bool overhead=false;
+      if(!triedOverhead&&standAt[0]==ore[0]&&standAt[2]==ore[2]&&ore[1]>=standAt[1]+2){
+        const double eyeY=pos[1].get<double>()+current.value("eye_height",1.62);
+        if(std::hypot(ore[0]+.5-pos[0].get<double>(),ore[1]+.5-eyeY,ore[2]+.5-pos[2].get<double>())<=4.5){
+          std::vector<P> column;
+          for(int y=int(std::floor(eyeY));y<ore[1];++y)column.push_back({ore[0],y,ore[2]});
+          observe(column,true);
+          overhead=std::all_of(column.begin(),column.end(),[&](P q){return air(block(q));});
+        }
+      }
+      if(overhead){
+        triedOverhead=true;
+        progress("ore_overhead",{{"ore",jp(ore)},{"standAt",jp(standAt)}});
+      }else approachHarvest(ore);
       tool(false,oreName);
-      const P feet=point(status()["pos"]);
+      const P feet=overhead?standAt:point(status()["pos"]);
       const P floor=add(ore,{0,-1,0}),head=add(ore,{0,1,0});
       bool walkPickup=false;
       if(!scaffold&&feet[1]==ore[1]&&distance(feet,ore)==1){
         observe({floor,head});
         walkPickup=support(block(floor))&&passable(block(head));
       }
-      dig(ore,!scaffold&&!walkPickup,false,false);
+      dig(ore,!overhead&&!scaffold&&!walkPickup,false,false);
       if(walkPickup&&stock()<=before&&stand(ore)){
         try{rawMove(ore,true,feet);}
         catch(const Failure& e){
