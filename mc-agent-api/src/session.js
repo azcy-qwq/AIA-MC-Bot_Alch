@@ -2081,7 +2081,7 @@ const api = {
     }
     return { pos: fmt(s.bot.entity.position) }
   },
-  async dig(s, { x, y, z, collect = true }) {
+  async dig(s, { x, y, z, collect = true, in_place = false }) {
     if (!s.bot) fail('not_connected', 'bot not connected')
     const p = new Vec3(x, y, z)
     const block = s.bot.blockAt(p)
@@ -2090,7 +2090,7 @@ const api = {
       if (block.name.endsWith('air')) fail('nothing_to_dig', `block at ${p} is ${block.name}`)
     }
     if (!block.diggable) fail('undiggable', `${block.name} is not diggable`)
-    await goNear(s, p, 3.5, 60000, 5.0)
+    if (!in_place) await goNear(s, p, 3.5, 60000, 5.0)
     const best = s.bot.pathfinder.bestHarvestTool(block)
     const tool = best && /_(pickaxe|axe|shovel|hoe|sword)$|^shears$/.test(best.name) ? best : null
     if (tool) await s.bot.equip(tool, 'hand')
@@ -2128,7 +2128,7 @@ const api = {
       fail('dig_unconfirmed', `server did not confirm breaking ${block.name}; it is still there (usually: server thinks the bot is too far away / position out of sync)`, diag)
     }
     await sleep(100)
-    if (collect) await collectDrops(s, p)
+    if (collect && !in_place) await collectDrops(s, p)
     const gained = {}
     for (const [k, v] of Object.entries(invCounts(s.bot))) if (v > (before[k] || 0)) gained[k] = v - (before[k] || 0)
     return { dug: block.name, dig_ms: digMs, tool: tool ? tool.name : 'hand', gained, ...(harvestable ? {} : { warning: 'no proper tool: block drops nothing' }) }

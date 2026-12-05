@@ -21,7 +21,7 @@ J Engine::api(const std::string& method,J params){
       while(true){auto pending=api("status");if(pending.contains("alive")&&!pending.value("alive",false))throw Failure("dead","等待服务端动作结束时角色死亡");if(pending.contains("ready")&&!pending.value("ready",true))throw Failure("not_ready","服务端角色暂不可操作");auto busy=pending.value("busy",J());if(busy.is_null()||busy==false||busy=="")break;std::this_thread::sleep_for(std::chrono::milliseconds(100));}
       progress("server_action_released",{{"method",method}});return api(method,params);
     }
-    if(method=="dig"&&message.find("enchantments is not iterable")!=std::string::npos){
+    if(method=="dig"&&!params.value("in_place",false)&&message.find("enchantments is not iterable")!=std::string::npos){
       if(digCompatibilityAttempted)throw Failure("api_compatibility_unresolved","第三方 /dig 附魔格式错误在兼容恢复后仍存在；停止同类操作，等待接口修复",{{"endpoint","/dig"},{"upstreamMessage",message},{"params",params},{"storage",state.value("apiCompatibility",J::object())}});
       digCompatibilityAttempted=true;
       try{recoverDigCompatibility();}catch(const Failure& recovery){if(recovery.code=="dead"||recovery.code=="survival_priority"||recovery.code=="cancelled")throw;throw Failure("api_compatibility_unresolved","第三方 /dig 附魔格式错误；无法安全暂存/更换工具，已停止重复挖掘",{{"endpoint","/dig"},{"upstreamMessage",message},{"recoveryCode",recovery.code},{"recoveryMessage",recovery.what()},{"storage",state.value("apiCompatibility",J::object())}});}
@@ -164,18 +164,12 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
   sweepingOres=false;
 }
 void Engine::dig(P p,bool collect,bool workarea,bool sweep){
-  dig(p,collect,workarea,sweep,"");
-}
-void Engine::dig(P p,bool collect,bool workarea,bool sweep,const std::string& expected){
   if(protectedAt(p))throw Failure("protected_workarea","工作区禁止挖掘",{{"pos",jp(p)}});
-  std::vector<P> checks{p,add(p,{0,1,0})};for(auto v:dirs)checks.push_back(add(p,v));observe(checks,true);auto b=block(p);
-  if(!expected.empty()&&name(b)!=expected)throw Failure("target_changed","选中的方块已变化",{{"pos",jp(p)}});
-  if(air(b))return;
+  std::vector<P> checks{p,add(p,{0,1,0})};for(auto v:dirs)checks.push_back(add(p,v));observe(checks,true);auto b=block(p);if(air(b))return;
   const auto blockName=name(b);const bool grassPlant=blockName=="short_grass"||blockName=="tall_grass"||blockName=="grass";
   if(name(b).empty()||important(b)||liquid(b)||!b.value("diggable",true)||(!terrain(b)&&!grassPlant&&name(b)!="obsidian"&&name(b)!="sugar_cane"&&!ends(name(b),"_log")&&!ends(name(b),"_stem")&&!ends(name(b),"_leaves")))throw Failure("unsafe_excavation","拒绝未知、重要或危险方块",{{"block",b},{"pos",jp(p)}});
   P roof=add(p,{0,1,0});auto above=block(roof);
   if(falling(above)){
-    if(!expected.empty())throw Failure("falling_block_risk","上方有松散方块，单块指令无法安全执行",{{"pos",jp(p)}});
     // Plan the whole reachable loose stack before touching its support.
     // Removing from the top avoids triggering a collapse onto the route.
     P feet=point(status()["pos"]),top=roof;std::vector<P> loose;

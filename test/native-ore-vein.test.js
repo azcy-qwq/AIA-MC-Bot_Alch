@@ -33,8 +33,8 @@ for (const { label, target, gap } of [
       assert.deepEqual(body.pos, target);
       assert.equal(mined, false);
       assert.equal(body.collect, false);
-      assert.equal(moves.length, gap ? 1 : 0);
-      if (gap) assert.notDeepEqual(pos.map(Math.floor), [0, 64, 0]);
+      assert.equal(moves.length, gap && operation === "vein" ? 1 : 0);
+      if (gap && operation === "vein") assert.notDeepEqual(pos.map(Math.floor), [0, 64, 0]);
       mined = true;
       result = {};
     } else throw new Error("unexpected " + url);
@@ -47,30 +47,19 @@ for (const { label, target, gap } of [
   } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-for (const roof of ["air", "gravel"]) test("spectator dirt click with " + roof + " overhead never opens an access tunnel", async () => {
+for (const error of [null, "out_of_reach"]) test("spectator overhead click submits one in-place dig: " + (error || "accepted"), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-single-cut-"));
-  const target = [0,78,-1], cuts = [], reads = [];
-  const api = { async request(url, {body = {}}) {
-    if (url === "/status") return {result:{username:"Alch",ready:true,alive:true,dimension:"overworld",pos:[.5,76,-.6],on_ground:true}};
-    if (url === "/get_block") {
-      reads.push(body.pos);
-      const [x,y,z]=body.pos;
-      const name = x===0 && z===-1 && y===79 ? roof : x===0 && z===-1 && y===78 && cuts.length ? "air" : "dirt";
-      return {result:{name,diggable:true}};
-    }
-    if (url === "/dig") { cuts.push(body.pos); return {result:{dug:"dirt"}}; }
-    throw new Error("unexpected " + url);
+  const target = [0,69,0], calls = [];
+  const api = { async request(url, {body}) {
+    calls.push({url,body});
+    return error ? {ok:false,error:{code:error,message:"server rejected target"}} : {ok:true,result:{dug:"stone"}};
   }};
   const bridge = new NativeBridge({api, executable:process.env.NATIVE_TEST_EXE,stateFile:path.join(dir,"state.json")});
   try {
-    const job = bridge.run("mine_vein",{spectatorOperation:"dig",dimension:"overworld",target,block:"dirt"});
-    if (roof==="air") assert.equal((await job.promise).result.mined,1);
-    else {
-      const code = await job.promise.then(out=>out.result.code,error=>error.code);
-      assert.equal(code,"falling_block_risk");
-    }
-    assert.deepEqual(cuts,roof==="air" ? [target] : []);
-    assert.equal(reads.length,roof==="air" ? 7 : 6);
+    const job = bridge.run("mine_vein",{spectatorOperation:"dig",dimension:"overworld",target,block:"stone"});
+    if (error) await assert.rejects(job.promise,{code:error});
+    else assert.equal((await job.promise).result.mined,1);
+    assert.deepEqual(calls,[{url:"/dig",body:{pos:target,collect:false,in_place:true}}]);
   } finally { bridge.close();await rm(dir,{recursive:true,force:true}); }
 });
 
