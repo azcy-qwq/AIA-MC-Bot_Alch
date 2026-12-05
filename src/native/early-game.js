@@ -220,14 +220,25 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     const ironOrBetter = part => ["iron", "diamond", "netherite"].some(material => owns(material + "_" + part));
     const missing = [["chestplate", 8], ["leggings", 7], ["helmet", 5], ["boots", 4]]
       .filter(([part]) => !ironOrBetter(part) && !owns("copper_" + part));
-    if (!missing.length || count("copper_ingot") + count("raw_copper") < 4) return null;
-    if (!["axe", "shovel", "sword"].every(ironOrBetter) || !owns("shield") || count("torch") < 8) return null;
-    const options = missing.filter(([, cost]) => count("copper_ingot") >= cost).map(([part]) => craft("copper_" + part));
-    const deficit = missing.reduce((sum, [, cost]) => sum + cost, 0) - count("copper_ingot");
-    const batch = Math.min(deficit, count("raw_copper"), Math.floor(fuel));
-    const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);
-    if (batch > 0 && (count("furnace") || furnaceNearby)) options.push({ type: "workshop", params: { mode: "smelt", item: "raw_copper", count: batch } });
-    return choose("利用现有铜料补齐探索护甲", ...options);
+    if (missing.length && count("copper_ingot") + count("raw_copper") >= 4
+        && ["axe", "shovel", "sword"].every(ironOrBetter) && owns("shield") && count("torch") >= 8) {
+      const options = missing.filter(([, cost]) => count("copper_ingot") >= cost).map(([part]) => craft("copper_" + part));
+      const deficit = missing.reduce((sum, [, cost]) => sum + cost, 0) - count("copper_ingot");
+      const batch = Math.min(deficit, count("raw_copper"), Math.floor(fuel));
+      const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);
+      if (batch > 0 && (count("furnace") || furnaceNearby)) options.push({ type: "workshop", params: { mode: "smelt", item: "raw_copper", count: batch } });
+      const armorTask = choose("利用现有铜料补齐探索护甲", ...options);
+      if (armorTask) return armorTask;
+    }
+    if (y > -54) {
+      return choose("铁镐完成后继续下矿", ...stairs("staircase_down", 8).map(action => ({
+        ...action, params: { ...action.params, targetY: -54 }
+      })));
+    }
+    return choose("铁镐完成后继续复用矿道", {
+      type: "fishbone_mine",
+      params: { laneId: "1", stopWhen: ["lane_complete", "danger", "no_tool", "inventory_full"] }
+    });
   }
   if (tier === -1) {
     for (const item of ["iron_pickaxe", "stone_pickaxe"]) {

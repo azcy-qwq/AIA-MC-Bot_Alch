@@ -59,6 +59,23 @@ test("the local opening progresses from empty inventory to an iron pickaxe", () 
   assert.equal(woodenFirst.actions[0].params.items.at(-1).item, "wooden_pickaxe");
 });
 
+test("iron pickaxe completion keeps distributing mining work", async () => {
+  const done = { earlyGameTillDone: true, earlyGameSeedPlanted: true };
+  const stock = { iron_pickaxe: 1, stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, cobblestone: 12, stick: 2 };
+  const surface = selectEarlyGameWork(snapshot(stock), done);
+  assert.equal(surface.actions[0].type, "staircase_down");
+  assert.equal(surface.actions[0].params.targetY, -54);
+
+  const deep = snapshot(stock, { pos: [0.5, -54, 0.5] });
+  const underground = selectEarlyGameWork(deep, done);
+  assert.equal(underground.actions[0].type, "fishbone_mine");
+
+  const dispatch = new NativeDistribution({ eventBus: new EventBus(), earlyGame: true, provider: {}, filePath: null });
+  const plan = await dispatch.replan(snapshot(stock), { nativeState: done });
+  assert.equal(plan.tasks.length, 1);
+  assert.equal(plan.tasks[0].actions[0].type, "staircase_down");
+});
+
 test("opening craft dispatches recipe products in DAG dependency order after gathering twelve logs", () => {
   const task = selectEarlyGameWork(snapshot({ oak_log: 12 }));
   assert.equal(task.actions.length, 1);
@@ -187,20 +204,20 @@ test("the opening skips hoe tilling when no suitable soil is nearby", () => {
   assert.equal(selectEarlyGameWork(observed).title, "制作木锄");
 });
 
-test("the one-time till returns underground workers to the surface before stone progression", () => {
+test("underground workers defer the one-time farm instead of returning to the surface", () => {
   const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, stone_pickaxe: 1, cobblestone: 12 }, { pos: [0.5, 25, 0.5] });
   observed.spatial = { ownColumn: Array.from({ length: 6 }, () => ({ name: "stone" })) };
   const task = selectEarlyGameWork(observed);
-  assert.equal(task.title, "耕地前返回地表");
-  assert.equal(task.actions[0].type, "staircase_up");
+  assert.equal(task.title, "采集首批铁矿");
+  assert.equal(task.actions[0].type, "mine_vein");
   assert.equal(task.actions.some(action => action.type === "interact"), false);
 });
 
-test("a bounded ascent that stops below surface level continues before stone work", () => {
+test("a below-surface worker keeps mining while the farm is deferred", () => {
   const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 }, { pos: [0.5, 49, 0.5] });
   const task = selectEarlyGameWork(observed);
-  assert.equal(task.title, "耕地前返回地表");
-  assert.equal(task.actions[0].type, "staircase_up");
+  assert.equal(task.title, "取得石镐石料");
+  assert.equal(task.actions[0].type, "mine_vein");
 });
 
 test("the distribution accepts the local hoe task's interact action", async () => {
