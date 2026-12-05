@@ -177,6 +177,7 @@ export class NativeDistribution {
     if (!this.filePath) return this;
     try {
       const data = JSON.parse(await readFile(this.filePath, "utf8"));
+      this.operatorManual = data.operatorManual === true;
       this.currentPlan = data.currentPlan ? {
         ...data.currentPlan,
         tasks: (data.currentPlan.tasks || []).filter(task => !containsRetiredWork(task))
@@ -200,7 +201,7 @@ export class NativeDistribution {
   }
   persist() {
     if(!this.filePath)return Promise.resolve();
-    const payload=JSON.stringify({version:1,currentPlan:this.currentPlan,continuingTask:this.continuingTask,continuationProgress:this.continuationProgress,lastFailure:this.lastFailure,resumeExact:this.resumeExact,warningRetryAt:this.warningRetryAt,warningFailureKey:this.warningFailureKey,warningFailureCount:this.warningFailureCount,warningBlocked:this.warningBlocked,updatedAt:Date.now()});
+    const payload=JSON.stringify({version:1,operatorManual:this.operatorManual === true,currentPlan:this.currentPlan,continuingTask:this.continuingTask,continuationProgress:this.continuationProgress,lastFailure:this.lastFailure,resumeExact:this.resumeExact,warningRetryAt:this.warningRetryAt,warningFailureKey:this.warningFailureKey,warningFailureCount:this.warningFailureCount,warningBlocked:this.warningBlocked,updatedAt:Date.now()});
     this.saving=this.saving.catch(()=>{}).then(async()=>{await mkdir(path.dirname(this.filePath),{recursive:true});const temp=`${this.filePath}.tmp`;await writeFile(temp,payload,"utf8");await rename(temp,this.filePath);});
     return this.saving;
   }

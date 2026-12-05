@@ -23,13 +23,14 @@ import { DistributionPrefetch } from "./scheduling/distribution-prefetch.js";
 import { ProgressLedger } from "./strategy/progress-ledger.js";
 import { interpretOperator, spectatorOrder } from "./native/operator-control.js";
 
-export async function runDeathRecovery(executor, death) {
+export async function runDeathRecovery(executor, death, canRun = () => true) {
   // A death event starts cancellation asynchronously while the server still
   // has the player in the death screen. Respawn can arrive before that cancel
   // settles, so recovery must acquire the executor only after interruption is
   // complete. NativeExecutor.priority deliberately rejects overlap.
   await executor.interrupt();
   if (executor.busy) await executor.interrupt();
+  if (!canRun()) return;
   return executor.priority({ type: "recover_loot", params: { death } }, "death-recovery");
 }
 
@@ -65,8 +66,8 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onOperator: input => runtime.operatorCommand(input), onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
-  let manual = false, operatorBusy = false, releaseSpectatorOnIdle = false;
-  const setManual = value => { manual = value; debugStore.state.operatorManual = value; };
+  let manual = false, operatorBusy = false;
+  const setManual = value => { manual = value; distribution.operatorManual = value; debugStore.state.operatorManual = value; };
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
   const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !manual && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
@@ -184,14 +185,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if (!stopped && active && !tacBusy && !executor.busy && !executor.queueLength) distribute(false, true).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } }));
     }, delayMs);
   };
-  const finishSpectatorOrder = () => {
-    if (!releaseSpectatorOnIdle || operatorBusy || executor.busy || executor.queueLength) return;
-    releaseSpectatorOnIdle = false;
-    setManual(false);
-    scheduleQueueEmptyRecheck();
-  };
   const offIdle = eventBus.on("native-idle", () => {
-    finishSpectatorOrder();
     setTimeout(() => distribute(false).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } })), 50);
   });
   const offTacIdle = eventBus.on("tac-idle", () => {
@@ -260,7 +254,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if (entity && status && Math.hypot(...status.pos.map((n, i) => n - entity.pos[i])) <= 4) onTac({ urgent: true, kind: "combat", params: { entity_id: entity.id, confirmed_attacker: true } });
     }
   });
-  const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped&&!deathEvent&&!deathRecovery,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
+  const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped&&!manual&&!deathEvent&&!deathRecovery,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
   const onTac = decision => tacResponder.submit(decision);
   const recoverPendingDeath = snapshot => {
     const savedDeath = executor.nativeState?.death;
@@ -268,18 +262,18 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     const latestDeath = apiDeath?.t > (savedDeath?.t || 0) ? { ...apiDeath, dimension: snapshot.status.dimension } : savedDeath;
     const checkedDeath = executor.nativeState?.lastDeathRecovery?.death?.t;
     const death = deathEvent || (latestDeath?.t && latestDeath.t === checkedDeath ? null : latestDeath);
-    if (!death || deathRecovery) return deathRecovery;
+    if (manual || !death || deathRecovery) return deathRecovery;
     tacBusy = true;
     executor.pause();
     deathRecovery = (async () => {
       await deathInterrupt;
-      if (stopped || (deathEvent && deathEvent !== death)) return;
+      if (manual || stopped || (deathEvent && deathEvent !== death)) return;
       executor.cancelPending();
-      let result = await runDeathRecovery(executor, death);
+      let result = await runDeathRecovery(executor, death, () => !manual && !stopped);
       const reason = result?.warning?.code || result?.error?.code || result?.outcome?.result?.reason;
-      if (!stopped && worldModel.latest.status?.alive && (!deathEvent || deathEvent === death) &&
+      if (!manual && !stopped && worldModel.latest.status?.alive && (!deathEvent || deathEvent === death) &&
           ["unreachable", "path_not_found", "not_loaded", "drops_still_present"].includes(reason)) {
-        result = await runDeathRecovery(executor, death);
+        result = await runDeathRecovery(executor, death, () => !manual && !stopped);
       }
       const outcome = result?.outcome?.result;
       if (outcome && !outcome.warning) eventBus.emit("death-loot-recovery-complete", { ...outcome, target: death.pos });
@@ -288,7 +282,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if (deathEvent === death) deathEvent = null;
       deathRecovery = null;
       tacBusy = false;
-      if (stopped || deathEvent || !worldModel.latest.status?.alive) return;
+      if (manual || stopped || deathEvent || !worldModel.latest.status?.alive) return;
       if (!manual) await strategy.replan(worldModel.latest, { force: true, distribution: distribution.currentPlan })
         .catch(error => eventBus.emit("runtime-warning", { type: "respawn-planning", error: { message: error.message, code: error.code } }));
       executor.resume();
@@ -306,24 +300,30 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       operatorBusy = true;
       try {
         if (mode === "release") {
-          releaseSpectatorOnIdle = false;
           setManual(false);
+          await distribution.persist();
+          if (!tacBusy && !deathRecovery && !deathEvent) executor.resume();
           if (!executor.busy && !executor.queueLength) scheduleQueueEmptyRecheck();
           return { ok: true, reply: "已交回自动分发，已下发动作将继续执行。", manual };
         }
-        const result = mode === "spectator" ? spectatorOrder(input, worldModel.latest.status) : await interpretOperator({ provider, mode, text, environment: worldModel.latest,
+        const interpret = () => interpretOperator({ provider, mode, text, environment: worldModel.latest,
           strategy: strategy.currentPlan, execution: executor.snapshot(), chatEnabled: config.chat.enabled });
-        if (stopped) throw new Error("Bot 已停止");
-        if (mode === "ask") return { ok: true, reply: result.reply, model: config.llm.model, manual };
-        // A spectator order replaces the work, but inherits the previous control mode.
-        releaseSpectatorOnIdle = mode === "spectator" && (!manual || releaseSpectatorOnIdle);
+        if (mode === "ask") return { ok: true, reply: (await interpret()).reply, model: config.llm.model, manual };
+        const order = mode === "spectator" ? spectatorOrder(input, worldModel.latest.status) : null;
+        if (!order && (mode !== "control" || typeof text !== "string" || !text.trim() || text.length > 4000))
+          throw new Error("接管指令无效");
         setManual(true);
         strategy.operatorRevision++;
         distributionFailureEpoch++;
         prefetch.invalidate("人工接管");
-        if (!tacBusy && !deathEvent && !deathRecovery && executor.running?.priority !== 100)
-          await executor.interrupt();
+        executor.pause();
         executor.cancelPending();
+        await Promise.all([executor.interrupt(), distribution.persist()]);
+        await Promise.all([tacResponder.running, deathRecovery]);
+        executor.cancelPending();
+        tacBusy = false;
+        if (stopped) throw new Error("Bot 已停止");
+        const result = order || await interpret();
         if (distributionDispatch) await distributionDispatch.promise.catch(() => {});
         if (stopped) throw new Error("Bot 已停止");
         Object.assign(distribution, { currentPlan: result.plan, continuingTask: null, resumeExact: false,
@@ -337,11 +337,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         if (stopped) throw new Error("Bot 已停止");
         eventBus.emit("distribution-output", { plan: result.plan, context: { layer: "operator" } });
         executor.enqueuePlan(result.plan);
-        if (!tacBusy && !deathEvent && !deathRecovery) executor.resume();
+        executor.resume();
         return { ok: true, ...result, model: config.llm.model, manual };
       } finally {
         operatorBusy = false;
-        finishSpectatorOrder();
       }
     },
     setChatEnabled(enabled) {
@@ -351,7 +350,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       return { ok: true, enabled };
     },
     async start({ requireCredentials = true } = {}) {
-      if (debugServer) await debugServer.start();if (requireCredentials) assertCredentials(config);await bridge.check();await prefetch.start();await routes.load();bridge.imports=Object.fromEntries(routes.anchors);await memory.load();await archive.load();await reflection.load();await distribution.load();await strategy.load();await progressLedger.load();await client.login();await client.connect();await waitReady();active=true;await worldModel.refresh();worldModel.start();
+      if (debugServer) await debugServer.start();if (requireCredentials) assertCredentials(config);await bridge.check();await prefetch.start();await routes.load();bridge.imports=Object.fromEntries(routes.anchors);await memory.load();await archive.load();await reflection.load();await distribution.load();setManual(distribution.operatorManual === true);await strategy.load();await progressLedger.load();await client.login();await client.connect();await waitReady();active=true;await worldModel.refresh();worldModel.start();
        const restored = await bridge.run("inspect_state", {}).promise;executor.nativeState = restored.state;
        await progressLedger.observe(estimateEarlySurvivalProgress({ environment: worldModel.latest, nativeState: executor.nativeState }));
       nativeTac=bridge.monitor(onTac, error => eventBus.emit("runtime-warning", { type: "tac-monitor", error: { message: error.message } }));
