@@ -166,13 +166,16 @@ J Engine::fishbone(const J& p){
       bool moved=false;
       for(P d:{heading,P{-heading[2],0,heading[0]},P{heading[2],0,-heading[0]},P{-heading[0],0,-heading[2]}}){
         const P next=add(feet,d),head=add(next,{0,1,0});
-        observe({next,head,add(next,{0,-1,0})},true);
+        // The structure check and both cuts read overlapping cells. Feed
+        // them one shared snapshot before making any world changes.
+        std::vector<P> probes={next,head,add(next,{0,-1,0}),add(next,{0,2,0})};
+        for(P side:dirs)for(int dy=-1;dy<=1;dy++)probes.push_back(add(add(next,side),{0,dy,0}));
+        observe(probes,true);
         if((passable(block(next))&&passable(block(head)))||!support(block(add(next,{0,-1,0})))||trialChamberMarker(next))continue;
-        try{corridor(next,"",false,false);}
+        try{corridor(next,"",false,true,true,feet);}
         catch(const Failure& e){if(e.code!="open_space_ahead"&&e.code!="unsafe_excavation"&&e.code!="unsafe_navigation"&&e.code!="falling_block_risk")throw;if(point(status()["pos"])!=feet)throw;continue;}
         feet=next;heading=d;moved=true;++advanced;
         drift={{"dimension",dimension},{"end",jp(feet)},{"direction",jp(d)}};save();
-        sweepVisibleOres(feet,nullptr,2,true);
         progress("first_iron_drift",{{"completed",advanced},{"pos",jp(feet)}});
         break;
       }
@@ -212,7 +215,7 @@ J Engine::fishbone(const J& p){
   if(state["fishboneRoutes"].contains(label)&&state["fishboneRoutes"][label].is_object())v=point(state["fishboneRoutes"][label].value("direction",J::array()));else if(p.contains("direction"))v=direction(p);else {double yaw=initialStatus.value("yaw",0.0);v={int(std::lround(-std::sin(yaw))),0,int(std::lround(std::cos(yaw)))};if(std::abs(v[0])+std::abs(v[2])!=1)v={0,0,1};}
   static const std::vector<std::string> oreDrops={"coal","raw_iron","raw_copper","raw_gold","redstone","lapis_lazuli","diamond","emerald","quartz"};
   auto oreCount=[&](){auto inv=inventory();int sum=9*(count(inv,"redstone_block")+count(inv,"lapis_block"));for(const auto& name:oreDrops)sum+=count(inv,name);return sum;};int startingOreCount=oreCount();auto oreMined=[&](){return std::max(0,oreCount()-startingOreCount);};auto needsMore=[&](){return !terminated();};
-  static const J allOres=J::array({"coal_ore","deepslate_coal_ore","iron_ore","deepslate_iron_ore","copper_ore","deepslate_copper_ore","gold_ore","deepslate_gold_ore","redstone_ore","deepslate_redstone_ore","lapis_ore","deepslate_lapis_ore","diamond_ore","deepslate_diamond_ore","emerald_ore","deepslate_emerald_ore","nether_quartz_ore","nether_gold_ore"});
+
   auto& saved=state["fishboneRoutes"][label];const bool same=saved.is_object()&&saved.value("dimension",dimension)==dimension&&saved.value("direction",jp(v))==jp(v);
   // Before any lane cell has been excavated, its origin is provisional.
   // A caller moving to a new rock face must not get dragged back to an old
@@ -248,7 +251,7 @@ J Engine::fishbone(const J& p){
   auto completedWork=[&](){int n=mainStep;for(const auto& b:saved.value("branches",J::array()))if(b.contains("hub")&&b.contains("end"))n+=std::min(branch,int(std::lround(distance(point(b["hub"]),point(b["end"])))));return n;};
   const int initialWork=completedWork();
   auto localBoundary=[&](const Failure& e){return std::set<std::string>{"open_space_ahead","unsafe_excavation","falling_block_risk","unsafe_navigation","protected_workarea","trial_chamber_boundary"}.count(e.code)>0;};
-  const auto continueLane=[&](P next){ corridor(next,"",!avoidCaves,false); };
+  const auto continueLane=[&](P next){ corridor(next,"",!avoidCaves,true); };
   auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);fields["mainStep"]=mainStep;fields["dimension"]=dimension;progress(phase,fields);};
   timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)},{"direction",jp(v)},{"resumeParams",{{"laneId",lane},{"direction",jp(v)}}}});
   auto exploreDetour=[&](P checkpoint){
@@ -261,59 +264,7 @@ J Engine::fishbone(const J& p){
     if((swept&&lastSweep==returnTo&&sweptAt==blocksDug)||terminated())return;
     if(point(status(false)["pos"])!=returnTo)restoreMiningPosition(returnTo);
     exploreDetour(returnTo);
-    std::set<P> rejected, failed;
-    const auto sweepStarted=clockms();
-    int attempts=0;
-    auto canTryMore=[&](){return attempts<3&&(attempts==0||clockms()-sweepStarted<8000);};
-    while(canTryMore()&&!terminated()){
-      auto scan=api("findBlocks",{{"types",allOres},{"radius",6},{"limit",64}});auto list=scan.value("blocks",J::array());if(!list.is_array())throw Failure("protocol_error","鱼骨矿物扫描未返回方块列表");
-      std::vector<J> candidates;
-      for(auto b:list){
-        if(!b.contains("pos"))continue;
-        const P q=point(b["pos"]);
-        if(rejected.count(q)||failed.count(q)||protectedAt(q))continue;
-        const auto key=dimension+":"+jp(q).dump();
-        const auto memo=state["deferredOres"].value(key,J::object());
-        if(memo.value("type",std::string())==name(b)&&
-           memo.value("retryAfter",0LL)>wallms()&&memo.contains("checkpoint")&&
-           distance(point(memo["checkpoint"]),returnTo)<=2)continue;
-        candidates.push_back(b);
-      }
-      if(candidates.empty())break;
-      auto rankingStatus=status(false);P feet=point(rankingStatus["pos"]);auto rankingInventory=inventory();std::stable_sort(candidates.begin(),candidates.end(),[&](const J&a,const J&b){return orePriority(feet,point(a["pos"]),name(a),rankingInventory,rankingStatus.value("xp_level",30))>orePriority(feet,point(b["pos"]),name(b),rankingInventory,rankingStatus.value("xp_level",30));});bool mined=false;
-      for(const auto& b:candidates){
-        if(!canTryMore()||terminated())break;
-        const P q=point(b["pos"]);
-        const auto live=block(q,true);
-        if(std::find(allOres.begin(),allOres.end(),name(live))==allOres.end()){rejected.insert(q);continue;}
-        const std::vector<P> neighbors={add(q,{1,0,0}),add(q,{-1,0,0}),add(q,{0,1,0}),add(q,{0,-1,0}),add(q,{0,0,1}),add(q,{0,0,-1})};
-        observe(neighbors);
-        if(std::none_of(neighbors.begin(),neighbors.end(),[&](P n){return air(block(n));})){rejected.insert(q);continue;}
-        ++attempts;
-        try{
-          harvestOre(q);
-          mined=true;
-          rejected.clear();
-          break;
-        }catch(const Failure& e){
-          failed.insert(q);
-          if(e.code=="insufficient_tool_tier"){deferOre(q,name(live),e.details.value("requiredTier",3));continue;}
-          if(e.code=="missing_tool"&&stopWhen.count("no_tool")){stopReason="no_tool";break;}
-          if((e.code=="survival_priority"&&stopWhen.count("danger"))||e.code=="dead"||e.code=="not_ready"){stopReason="danger";break;}
-          if(e.code=="inventory_full"){stopReason="inventory_full";break;}
-          static const std::set<std::string> accessFailures={"no_path","stalled","not_visible","no_line_of_sight","dig_unconfirmed","dig_not_applied","protected_region","undiggable"};
-          if(!recoverable(e)&&!accessFailures.count(e.code))throw;
-          const auto at=wallms();
-          state["deferredOres"][dimension+":"+jp(q).dump()]={{"pos",jp(q)},{"dimension",dimension},{"type",name(live)},{"reason",e.code},{"observedAt",at},{"checkpoint",jp(returnTo)},{"retryAfter",at+45000}};
-          save();
-        }
-      }
-      if(!stopReason.empty()||!mined)break;
-    }
-    if(stopReason=="danger"||stopReason=="no_tool"||stopReason=="inventory_full")return;
-    restoreMiningPosition(returnTo);
-    if(terminated())return;
-    illuminate(returnTo,v);exploreDetour(returnTo);swept=true;lastSweep=returnTo;sweptAt=blocksDug;
+    illuminate(returnTo,v);swept=true;lastSweep=returnTo;sweptAt=blocksDug;
   };
   sweepNearby(saved.contains("lastPos")?point(saved["lastPos"]):mainEnd);
   // Complete a recorded stretch and its branches before extending the same

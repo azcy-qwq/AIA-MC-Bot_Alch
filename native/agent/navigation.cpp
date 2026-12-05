@@ -50,7 +50,7 @@ bool Engine::exposedAhead(P next,P forward){
   P side={-forward[2],0,forward[0]};
   std::vector<P> adjacent;
   for(int sign:{-1,1}){P q=add(next,{side[0]*sign,0,side[2]*sign});adjacent.push_back(q);adjacent.push_back(add(q,{0,1,0}));}
-  observe(adjacent,true);
+  observe(adjacent);
   for(int sign:{-1,1}){
     P q=add(next,{side[0]*sign,0,side[2]*sign});
     if(air(block(q))&&air(block(add(q,{0,1,0})))){
@@ -62,15 +62,46 @@ bool Engine::exposedAhead(P next,P forward){
   }
   return false;
 }
+static void faceProbes(std::vector<P>& probes,const std::vector<P>& cells){
+  for(P p:cells){
+    probes.push_back(p);
+    for(P d:{dirs[0],dirs[1],dirs[2],dirs[3],P{0,1,0},P{0,-1,0}})probes.push_back(add(p,d));
+  }
+}
+void Engine::mineExposed(P checkpoint,std::set<P> pending,std::vector<P>* harvested,bool ironWork){
+  std::set<P> visited;
+  bool attempted=false;
+  while(!pending.empty()){
+    P q=*pending.begin();pending.erase(pending.begin());
+    if(!visited.insert(q).second||protectedAt(q))continue;
+    const auto b=block(q,true);const auto ore=name(b);
+    if(!ends(ore,"_ore")||!b.value("diggable",true))continue;
+    if(ironWork&&ore.find("iron_ore")==std::string::npos&&ore.find("coal_ore")==std::string::npos)continue;
+    attempted=true;
+    try{harvestOre(q);}
+    catch(const Failure& e){
+      if(e.code=="insufficient_tool_tier"||e.code=="missing_tool"){deferOre(q,ore,e.details.value("requiredTier",1));continue;}
+      if(e.code=="unreachable"||e.code=="path_not_found"||e.code=="unsafe_excavation"||e.code=="falling_block_risk"||e.code=="out_of_reach"){
+        progress("ore_access_blocked",{{"pos",jp(q)},{"code",e.code}});continue;
+      }
+      throw;
+    }
+    if(harvested)harvested->push_back(q);
+    progress("incidental_ore",{{"pos",jp(q)},{"block",ore},{"source",jp(checkpoint)},{"collected",true}});
+    std::vector<P> neighbors;
+    for(P d:{dirs[0],dirs[1],dirs[2],dirs[3],P{0,1,0},P{0,-1,0}}){
+      P n=add(q,d);if(!visited.count(n))neighbors.push_back(n);
+    }
+    observe(neighbors,true);
+    for(P n:neighbors)if(ends(name(block(n)),"_ore"))pending.insert(n);
+  }
+  if(attempted&&point(status(false)["pos"])!=checkpoint)restoreMiningPosition(checkpoint);
+}
 // The cells belong to one adjacent face, all within reach from this stand.
-void Engine::clearMiningFace(const std::vector<P>& cells,bool collectOre){
+std::set<P> Engine::clearMiningFace(const std::vector<P>& cells){
   static const std::set<std::string> rock={"stone","deepslate","granite","andesite","diorite","tuff","cobblestone","cobbled_deepslate","calcite","basalt","smooth_basalt","blackstone","netherrack"};
   std::vector<P> checks;
-  for(P p:cells){
-    checks.push_back(p);
-    checks.push_back(add(p,{0,1,0}));
-    for(P d:dirs)checks.push_back(add(p,d));
-  }
+  faceProbes(checks,cells);
   observe(checks);
   std::vector<std::pair<P,std::string>> cuts;
   bool stable=true;
@@ -88,6 +119,14 @@ void Engine::clearMiningFace(const std::vector<P>& cells,bool collectOre){
     }
     cuts.emplace_back(p,name(b));
   }
+  std::set<P> exposed;
+  for(const auto& cut:cuts){
+    for(P d:{dirs[0],dirs[1],dirs[2],dirs[3],P{0,1,0},P{0,-1,0}}){
+      const P q=add(cut.first,d);
+      if(ends(name(block(q)),"_ore"))exposed.insert(q);
+    }
+  }
+  for(const auto& cut:cuts)exposed.erase(cut.first);
   size_t done=0;
   if(stable&&!cuts.empty()){
     tool(false,cuts.front().second);
@@ -107,21 +146,22 @@ void Engine::clearMiningFace(const std::vector<P>& cells,bool collectOre){
     const auto b=block(p,true);
     if(passable(b))continue;
     tool(ends(name(b),"_log"),name(b));
-    dig(p,collectOre&&ends(name(b),"_ore"),false,false);
+    dig(p,ends(name(b),"_ore"),false,false);
   }
+  return exposed;
 }
-void Engine::corridor(P target,std::string material,bool allowOpenSpace,bool sweep){
-  P feet=point(status()["pos"]);if(feet[1]!=target[1])throw Failure("bad_args","水平施工前必须到同一高度");
+void Engine::corridor(P target,std::string material,bool allowOpenSpace,bool sweep,bool ironWork,std::optional<P> origin){
+  P feet=origin?*origin:point(status()["pos"]);if(feet[1]!=target[1])throw Failure("bad_args","水平施工前必须到同一高度");
   while(feet!=target){P v=std::abs(target[0]-feet[0])>=std::abs(target[2]-feet[2])?P{target[0]>feet[0]?1:-1,0,0}:P{0,0,target[2]>feet[2]?1:-1};P next=add(feet,v),floor=add(next,{0,-1,0});
-    observe({floor,next,add(next,{0,1,0})},true);
+    std::vector<P> probes;faceProbes(probes,{next,add(next,{0,1,0})});observe(probes);
     if(!allowOpenSpace&&!recordedPassage(next)&&exposedAhead(next,v))throw Failure("open_space_ahead","新开挖位置侧面连通到未确认的开放空间，记录边界并保留退路",{{"pos",jp(next)}});
-    if(stand(next)){feet=rawMove(next);if(sweep)sweepVisibleOres(next);continue;}
+    if(stand(next)){feet=rawMove(next,true,feet);continue;}
     for(int dy=1;dy>=0;--dy){auto b=block(add(next,{0,dy,0}));if(!air(b)&&(!terrain(b)||important(b)))throw Failure("unsafe_navigation","通道有非天然障碍，停止施工");}
     if(!support(block(floor)))place(floor,material.empty()?filler():material);
-    clearMiningFace({add(next,{0,1,0}),next},true);
+    const auto exposed=clearMiningFace({add(next,{0,1,0}),next});
     // Construction is necessarily cellwise. Batch movement across each newly
     // built straight stretch where reach allows; never fake long-reach digging.
-    rawMove(next);feet=point(status()["pos"]);if(sweep)sweepVisibleOres(next);
+    safeStand(next);feet=rawMove(next,true,feet);if(sweep)mineExposed(next,exposed,nullptr,ironWork);
   }
 }
 void Engine::navigate(P goal,bool construct){
@@ -236,14 +276,10 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(steps<=0)return;
   }
   P start=feet;
-  int oresCollected=0,backfilled=0,lastScanStep=0;
-  const int oreScanStride=3;
+  int oresCollected=0,backfilled=0;
   int waterAscents=0;
   const auto headingsFor=[&](P heading){
     return std::array<P,4>{heading,P{-heading[2],0,heading[0]},P{heading[2],0,-heading[0]},P{-heading[0],0,-heading[2]}};
-  };
-  const auto scan=[&](P q,std::vector<P>& harvested){
-    sweepVisibleOres(q,&harvested,ironTarget>0?2:128,ironTarget>0);
   };
   const auto walkStep=[&](P destination,P origin){
     try{return rawMove(destination,up);}
@@ -316,9 +352,8 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
   std::vector<P> harvested;
   bool bypassedRoof=false;
   for(int n=0;n<steps;){
-    if(n==0&&!bypassedRoof){scan(feet,harvested);feet=point(status()["pos"]);}
+    std::set<P> exposed;
     const P previousStep=feet;
-    const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
     if(const auto marker=trialChamberMarker(next)){
       bool rerouted=false;
@@ -362,7 +397,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       if(!foundNaturalStep)throw Failure("natural_ascent_blocked","四个方向都没有可挖的天然上行台阶；停止采石搭脚手方块",{{"pos",jp(feet)},{"direction",jp(v)}});
     }
     std::vector<P> clear{add(feet,{0,2,0})};for(int dy=2;dy>=0;dy--)clear.push_back(add(next,{0,dy,0}));
-    std::vector<P> landing=clear;landing.push_back(ground);observe(landing,true);
+    std::vector<P> landing{ground};faceProbes(landing,clear);observe(landing,true);
     const auto headingCandidates=headingsFor(v);
     const auto containsLiquid=[&](const std::vector<P>& cells){
       return std::any_of(cells.begin(),cells.end(),[&](P q){return liquid(block(q));});
@@ -460,7 +495,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     // Ordinary rubble is picked up while walking the new stair. API collect
     // performs its own pathfinding and can leave this step before it is ready.
     try{
-      clearMiningFace(clear,false);
+      exposed=clearMiningFace(clear);
     }catch(const Failure& e){
       if(up||bypassedRoof||e.code!="falling_block_risk"||
          e.details.value("pos",J())!=jp(add(feet,{0,2,0}))||!bypassLooseRoof())throw;
@@ -480,12 +515,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     save();
     bypassedRoof=false;
-    // Fresh cuts expose veins that were absent from the pre-cut scan. The
-    // shared sweep repeatedly scans, repairs line of sight, and returns here.
-    if(blocksDug>dugBeforeStep||n+1-lastScanStep>=oreScanStride||n+1==steps){
-      scan(feet,harvested);
-      lastScanStep=n+1;
-    }
+    mineExposed(feet,std::move(exposed),&harvested,ironTarget>0);
     oresCollected+=harvested.size();
     std::sort(harvested.begin(),harvested.end(),[&](P a,P b){return distance(a,feet)>distance(b,feet);});
     for(P q:harvested){
