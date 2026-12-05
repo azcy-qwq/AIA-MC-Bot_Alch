@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
@@ -61,6 +61,30 @@ for (const error of [null, "out_of_reach"]) test("spectator overhead click submi
     else assert.equal((await job.promise).result.mined,1);
     assert.deepEqual(calls,[{url:"/dig",body:{pos:target,collect:false,in_place:true}}]);
   } finally { bridge.close();await rm(dir,{recursive:true,force:true}); }
+});
+
+for (const reached of [true,false]) test("spectator walk beside a temporary table verifies its landing: " + reached, async () => {
+  const dir=await mkdtemp(path.join(os.tmpdir(),"mc-walk-table-"));
+  const stateFile=path.join(dir,"state.json"), target=[3,64,0], origin=[.5,64,.5];
+  await writeFile(stateFile,JSON.stringify({temporaryWorkbench:{dimension:"overworld",pos:[0,64,1]}}));
+  const probes=[],moves=[];
+  const api={async request(url,{body}){
+    if(url==="/status")return {result:{username:"Alch",alive:true,ready:true,dimension:"overworld",pos:origin}};
+    if(url==="/get_block"){probes.push(body.pos);return {result:{name:body.pos[1]===63?"stone":"air"}};}
+    if(url==="/move_to"){moves.push(body);return {result:{pos:reached?[3.5,64,.5]:origin}};}
+    throw new Error("unexpected "+url);
+  }};
+  const bridge=new NativeBridge({api,stateFile,executable:process.env.NATIVE_TEST_EXE});
+  try {
+    const job=bridge.run("move_to",{spectatorOperation:"walk",dimension:"overworld",target});
+    if(reached) assert.equal((await job.promise).result.reached,true);
+    else {
+      const code=await job.promise.then(out=>out.result.code,error=>error.code);
+      assert.equal(code,"navigation_failed");
+    }
+    assert.deepEqual(moves,[{x:3.5,y:64,z:.5,range:0}]);
+    assert.deepEqual(probes.sort(),[[3,63,0],[3,64,0],[3,65,0]]);
+  } finally {bridge.close();await rm(dir,{recursive:true,force:true});}
 });
 
 test("mine_vein probes six faces and clears a connected same-type vein after reaching its target", async () => {

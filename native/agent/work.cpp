@@ -522,6 +522,19 @@ J Engine::run(std::string job,const J& p){
     auto receipt=api("dig",{{"pos",jp(target)},{"collect",false},{"in_place",true}});
     return {{"mined",1},{"pos",jp(target)},{"receipt",receipt}};
   }
+  if(job=="move_to"&&p.value("spectatorOperation",std::string())=="walk"){
+    const auto live=status(false);
+    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
+      throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
+    const P feet=point(live.at("pos")),target=point(p.at("target"));
+    if(feet!=target){
+      if(distance(feet,target)<=9.5){
+        safeStand(target);
+        rawMove(target,true,feet);
+      }else navigate(target,false);
+    }
+    return {{"reached",true},{"pos",jp(target)}};
+  }
   // Check live status again at execution. A queued resource plan can outlive
   // the dry landing on which Distribution selected it.
   static const std::set<std::string> resourceJobs={
@@ -551,8 +564,8 @@ J Engine::run(std::string job,const J& p){
     if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
     const P target=point(p.at("target"));
     const auto op=p.at("spectatorOperation").get<std::string>();
-    if(job=="move_to"&&(op=="walk"||op=="tunnel")){
-      navigate(target,op=="tunnel");return {{"reached",true},{"pos",jp(target)}};
+    if(job=="move_to"&&op=="tunnel"){
+      navigate(target,true);return {{"reached",true},{"pos",jp(target)}};
     }
     if(job!="mine_vein"||op!="vein")throw Failure("bad_args","未知的旁观指令");
     const auto expected=p.at("block").get<std::string>();
