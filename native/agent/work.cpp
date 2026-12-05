@@ -434,9 +434,10 @@ J Engine::run(std::string job,const J& p){
     }
     if(job!="mine_vein"||(op!="dig"&&op!="vein"))throw Failure("bad_args","未知的旁观指令");
     const auto expected=p.at("block").get<std::string>();
-    if(name(block(target,true))!=expected)throw Failure("target_changed","目标方块已经变化",{{"pos",jp(target)}});
-    if(distance(point(live["pos"]),target)>6)approach(target,false,false,true);
-    if(op=="dig"&&!ends(expected,"_ore")){
+    if(op=="dig"){
+      if(name(block(target,true))!=expected)throw Failure("target_changed","目标方块已经变化",{{"pos",jp(target)}});
+      if(distance(point(live["pos"]),target)>6)approach(target,false,false,true);
+      if(ends(expected,"_ore")){harvestOre(target);return {{"mined",1},{"pos",jp(target)}};}
       approachHarvest(target);
       if(name(block(target,true))!=expected)throw Failure("target_changed","接近后方块已变化");
       tool(ends(expected,"_log")||ends(expected,"_stem"),expected);
@@ -444,24 +445,60 @@ J Engine::run(std::string job,const J& p){
     }
     if(!ends(expected,"_ore"))throw Failure("bad_args","矿脉起点必须是矿石");
     auto family=[](std::string n){return n.rfind("deepslate_",0)==0?n.substr(10):n;};
-    std::set<P> seen{target};
-    std::vector<P> pending{target};
-    int mined=0;
-    while(!pending.empty()){
-      P q=pending.back();pending.pop_back();
-      if(family(name(block(q,true)))!=family(expected)){
-        if(q==target)throw Failure("target_changed","矿脉起点已变化");
-        continue;
-      }
-      harvestOre(q);++mined;
-      if(op=="dig")break;
+    auto& journal=state["spectatorVein"];
+    const bool resume=journal.is_object()&&journal.value("dimension",std::string())==dimension&&
+        journal.value("ore",std::string())==family(expected)&&
+        (journal.value("seed",J())==jp(target)||journal.value("pending",std::set<P>{}).count(target));
+    if(!resume&&name(block(target,true))!=expected)throw Failure("target_changed","矿脉起点已经变化",{{"pos",jp(target)}});
+    std::set<P> pending=resume?journal.at("pending").get<std::set<P>>():std::set<P>{target};
+    std::set<P> seen=resume?journal.at("seen").get<std::set<P>>():pending;
+    int mined=resume?journal.value("mined",0):0;
+    const P seed=resume?point(journal.at("seed")):target;
+    auto checkpoint=[&](){
+      journal={{"dimension",dimension},{"ore",family(expected)},{"seed",jp(seed)},{"pending",pending},{"seen",seen},{"mined",mined}};
+      save();
+    };
+    checkpoint();
+    std::set<P> blocked;
+    J failures=J::object();
+    P feet=point(live["pos"]);
+    auto discover=[&](P q){
       std::vector<P> neighbors;
       for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)for(int z=-1;z<=1;z++){
-        P n=add(q,{x,y,z});if(seen.insert(n).second)neighbors.push_back(n);
+        P n=add(q,{x,y,z});if(!seen.count(n))neighbors.push_back(n);
       }
       observe(neighbors,true);
-      for(P n:neighbors)if(family(name(block(n)))==family(expected))pending.push_back(n);
+      for(P n:neighbors)if(family(name(block(n)))==family(expected)){pending.insert(n);seen.insert(n);}
+    };
+    while(!pending.empty()){
+      std::optional<P> closest;
+      for(P candidate:pending)if(!blocked.count(candidate)&&(!closest||distance(feet,candidate)<distance(feet,*closest)))closest=candidate;
+      if(!closest)return {{"warning",true},{"code","vein_incomplete"},{"message","剩余矿块暂不可达，已保存矿脉断点"},{"mined",mined},{"remaining",pending},{"failures",failures}};
+      const P q=*closest;
+      const auto cell=block(q,true);
+      if(name(cell).empty()||name(cell)=="void_air"){blocked.insert(q);failures[jp(q).dump()]="not_loaded";continue;}
+      if(family(name(cell))!=family(expected)){
+        if(air(cell))discover(q);
+        pending.erase(q);checkpoint();continue;
+      }
+      // Discover before cutting so a cancelled action can resume after its seed disappears.
+      discover(q);
+      checkpoint();
+      try{
+        if(distance(feet,q)>6)approach(q,false,false,true);
+        harvestOre(q);
+      }catch(const Failure& e){
+        if(!recoverable(e))throw;
+        recoverOreScaffold();
+        blocked.insert(q);failures[jp(q).dump()]=e.code;
+        progress("vein_block_deferred",{{"pos",jp(q)},{"reason",e.code},{"remaining",pending.size()}});
+        feet=point(status()["pos"]);continue;
+      }
+      discover(q);
+      ++mined;pending.erase(q);blocked.clear();failures=J::object();checkpoint();
+      feet=point(status()["pos"]);progress("vein_harvested",{{"pos",jp(q)},{"mined",mined},{"remaining",pending.size()}});
     }
+    state.erase("spectatorVein");save();
     return {{"mined",mined},{"pos",jp(target)}};
   }
   if(job=="explore_cave"||job=="gather_resources"){J q=p;q["mode"]=job=="explore_cave"?"cave":"surface";return explore(q);}

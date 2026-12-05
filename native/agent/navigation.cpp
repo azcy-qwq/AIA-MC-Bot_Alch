@@ -412,7 +412,9 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       if(!foundNaturalStep)throw Failure("natural_ascent_blocked","四个方向都没有可挖的天然上行台阶；停止采石搭脚手方块",{{"pos",jp(feet)},{"direction",jp(v)}});
     }
     std::vector<P> clear{add(feet,{0,2,0})};for(int dy=2;dy>=0;dy--)clear.push_back(add(next,{0,dy,0}));
-    std::vector<P> landing{ground};faceProbes(landing,clear);observe(landing,true);
+    // The structure check just observed part of this landing. Mutations
+    // invalidate the cache, so only missing probes need a second request.
+    std::vector<P> landing{ground};faceProbes(landing,clear);observe(landing);
     const auto headingCandidates=headingsFor(v);
     const auto containsLiquid=[&](const std::vector<P>& cells){
       return std::any_of(cells.begin(),cells.end(),[&](P q){return liquid(block(q));});
@@ -677,6 +679,8 @@ bool Engine::openResourceAccess(P target,bool surfaceOnly){
     return true;
   };
   for(P direction:dirs){
+    // Along a straight ray, distance cannot improve after a first step away.
+    if(distance(add(origin,direction),target)>=distance(origin,target))continue;
     std::vector<Step> candidate;
     int supportsNeeded=0;
     for(int length=1;length<=4;length++){

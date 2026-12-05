@@ -76,7 +76,9 @@ bool Engine::harvestOre(P ore){
           if(!stand(base))continue;
           try{
             std::vector<P> clearance;
-            for(int y=base[1]+2;y<=ore[1]+1;y++)clearance.push_back({base[0],y,base[2]});
+            const int landingY=ore[1]-1; // Side face meets the head at this height.
+            if(landingY<=base[1])continue;
+            for(int y=base[1]+2;y<=landingY+1;y++)clearance.push_back({base[0],y,base[2]});
             observe(clearance,true);
             for(P q:clearance){
               const auto b=block(q);
@@ -84,7 +86,7 @@ bool Engine::harvestOre(P ore){
                 throw Failure("unsafe_excavation","抬高路径上方不适合安全开凿");
             }
             navigate(base,false);auto& scaffold=state["oreScaffold"];scaffold={{"active",true},{"dimension",dimension},{"base",jp(base)},{"ore",jp(ore)},{"layers",J::array()},{"status","ascending"}};save();
-            while(point(status()["pos"])[1]<ore[1]){P current=point(status()["pos"]),above=add(current,{0,2,0});auto b=block(above,true);
+            while(point(status()["pos"])[1]<landingY){P current=point(status()["pos"]),above=add(current,{0,2,0});auto b=block(above,true);
               if(!air(b)){if(!terrain(b)||important(b)||protectedAt(above)||falling(b))throw Failure("unsafe_excavation","抬高路径上方不适合安全开凿");tool(false,name(b));dig(above,false,false,false);}
               std::string material=filler();
               scaffold["layers"].push_back({{"pos",jp(current)},{"item",material},{"confirmed",false}});save();
