@@ -484,7 +484,19 @@ J Engine::collectSeeds(const J& p){
 J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
-  if(job=="inspect_state")return state;
+  if(job=="inspect_state"){
+    if(p.contains("positions")){
+      const auto points=p.at("positions").get<std::vector<P>>();
+      if(points.size()>512)throw Failure("bad_args","一次地形探测最多512格");
+      observe(points,true);J cells=J::array();
+      for(P q:points)cells.push_back({{"pos",jp(q)},{"block",name(block(q))}});
+      return {{"cells",cells}};
+    }
+    if(p.value("husbandry",false)){
+      return api("getEntities",{{"radius",96},{"types",{"sheep","chicken","cow","pig","bee","rabbit","goat"}}});
+    }
+    return state;
+  }
   if(job=="collect_seeds")return collectSeeds(p);
   if(job=="interact"){
     const std::string item=p.value("item",std::string());

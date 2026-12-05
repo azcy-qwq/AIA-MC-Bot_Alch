@@ -24,6 +24,7 @@ J Engine::recipes(std::string item,int requested,const J& inv){
     auto needs=plankNeeds(3*requested);
     needs[color+"_wool"]=3*requested;recipe(needs);needsTotal=true;
   }
+  else if(item=="birch_door"){out=3;recipe({{"birch_planks",6}});}
   else if(item=="furnace"){recipe({{"cobblestone",8}});recipe({{"cobbled_deepslate",8}});}
   else if(item=="torch"){out=4;table=false;recipe({{"coal",1},{"stick",1}});recipe({{"charcoal",1},{"stick",1}});}
   else if(item=="bucket")recipe({{"iron_ingot",3}});
