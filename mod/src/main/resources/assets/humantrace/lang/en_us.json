@@ -1,0 +1,16 @@
+{
+  "key.category.humantrace.spectator": "Alch spectator controls",
+  "key.humantrace.dig": "Mine block",
+  "key.humantrace.vein": "Mine vein",
+  "key.humantrace.walk": "Walk to target",
+  "key.humantrace.tunnel": "Tunnel to target",
+  "key.humantrace.selection": "Cycle target source",
+  "key.humantrace.release": "Release control",
+  "alch.selection.look": "Crosshair",
+  "alch.selection.here": "Player position",
+  "alch.selection.below": "Below player",
+  "alch.confirm": "Alch · %s",
+  "alch.target": "%s  |  %s\nPosition  %s\nBlock  %s",
+  "alch.release.detail": "Return control to automatic scheduling.",
+  "alch.send": "Send order"
+}
