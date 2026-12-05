@@ -30,6 +30,15 @@ void Engine::exploreMiningCave(P checkpoint,J& detour,std::string source){
       if(!recordedPassage(q)&&stand(q))opening=true;
     }
     if(!opening)return;
+    const auto sky=status(false).value("sky_light",J());
+    if(sky==15)return;
+    if(!sky.is_number()){
+      std::vector<P> roof;
+      for(int dy=2;dy<=16;dy++)roof.push_back(add(checkpoint,{0,dy,0}));
+      observe(roof);
+      if(std::none_of(roof.begin(),roof.end(),[&](P q){auto b=block(q);return terrain(b)&&support(b);}))return;
+    }
+    if(trialChamberMarker(checkpoint))return;
     std::string id=dimension+":"+jp(checkpoint).dump();
     for(auto it=state["caveSurveys"].begin();it!=state["caveSurveys"].end();++it){const auto& survey=it.value();if(survey.value("dimension",std::string())==dimension&&(survey.value("nodes",J::object()).contains(jp(checkpoint).dump())||survey.value("visitedCells",J::object()).contains(jp(checkpoint).dump()))){id=it.key();break;}}
     const auto old=state["caveSurveys"].value(id,J::object());if(old.value("status",std::string())=="surveyed_reachable_frontier")return;

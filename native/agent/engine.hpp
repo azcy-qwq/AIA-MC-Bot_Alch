@@ -115,6 +115,7 @@ class Engine {
   void approachHarvest(P target,bool surfaceOnly=false);
   bool openResourceAccess(P target,bool surfaceOnly=false);
   void requireSafeResourcePosition();
+  void clearMiningFace(const std::vector<P>& cells,bool collectOre);
   void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();
   J gather(const J& params,bool wood); J harvestTrees(const J& params); J collectDrops(const J& params); J collectSeeds(const J& params); J fishbone(const J& params); J workshop(const J& params); J combat(const J& params); J survive(const J& params); J maintain(const J& params); J recover(const J& params);
   J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); void reclaimFurnace(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);

@@ -62,15 +62,63 @@ bool Engine::exposedAhead(P next,P forward){
   }
   return false;
 }
+// The cells belong to one adjacent face, all within reach from this stand.
+void Engine::clearMiningFace(const std::vector<P>& cells,bool collectOre){
+  static const std::set<std::string> rock={"stone","deepslate","granite","andesite","diorite","tuff","cobblestone","cobbled_deepslate","calcite","basalt","smooth_basalt","blackstone","netherrack"};
+  std::vector<P> checks;
+  for(P p:cells){
+    checks.push_back(p);
+    checks.push_back(add(p,{0,1,0}));
+    for(P d:dirs)checks.push_back(add(p,d));
+  }
+  observe(checks);
+  std::vector<std::pair<P,std::string>> cuts;
+  bool stable=true;
+  for(P p:cells){
+    const auto b=block(p);
+    if(passable(b))continue;
+    const auto roof=block(add(p,{0,1,0}));
+    if(!rock.count(name(b))||protectedAt(p)||!b.value("diggable",true)||falling(roof))stable=false;
+    for(P d:{P{0,1,0},dirs[0],dirs[1],dirs[2],dirs[3]}){
+      const auto neighbor=block(add(p,d));
+      if(name(neighbor).empty()||name(neighbor)=="void_air"||liquid(neighbor))stable=false;
+      auto properties=neighbor.value("properties",J());
+      if(properties.is_object()&&properties.contains("waterlogged")&&(properties["waterlogged"]==true||properties["waterlogged"]=="true"))
+        throw Failure("unsafe_excavation","开挖面邻接含水方块",{{"pos",jp(p)}});
+    }
+    cuts.emplace_back(p,name(b));
+  }
+  size_t done=0;
+  if(stable&&!cuts.empty()){
+    tool(false,cuts.front().second);
+    while(done<cuts.size()){
+      const auto& [p,expected]=cuts[done];
+      auto receipt=api("dig",{{"pos",jp(p)},{"collect",false}});
+      const bool confirmed=receipt.is_object()&&receipt.contains("dug")&&receipt["dug"]==expected;
+      if(!confirmed&&!air(block(p,true)))throw Failure("dig_not_applied","开挖回执与现场不符",{{"pos",jp(p)},{"expected",expected}});
+      ++blocksDug;
+      ++done;
+      if(!confirmed||receipt.contains("warning")||!receipt.contains("tool")||!receipt["tool"].is_string()||
+         !ends(receipt["tool"].get<std::string>(),"_pickaxe"))break;
+    }
+  }
+  for(;done<cuts.size();++done){
+    const P p=cuts[done].first;
+    const auto b=block(p,true);
+    if(passable(b))continue;
+    tool(ends(name(b),"_log"),name(b));
+    dig(p,collectOre&&ends(name(b),"_ore"),false,false);
+  }
+}
 void Engine::corridor(P target,std::string material,bool allowOpenSpace,bool sweep){
   P feet=point(status()["pos"]);if(feet[1]!=target[1])throw Failure("bad_args","水平施工前必须到同一高度");
   while(feet!=target){P v=std::abs(target[0]-feet[0])>=std::abs(target[2]-feet[2])?P{target[0]>feet[0]?1:-1,0,0}:P{0,0,target[2]>feet[2]?1:-1};P next=add(feet,v),floor=add(next,{0,-1,0});
     observe({floor,next,add(next,{0,1,0})},true);
-    if(stand(next)){rawMove(next);feet=point(status()["pos"]);if(sweep)sweepVisibleOres(next);continue;}
-    if(!allowOpenSpace&&exposedAhead(next,v))throw Failure("open_space_ahead","新开挖位置侧面连通到未确认的开放空间，记录边界并保留退路",{{"pos",jp(next)}});
-    for(int dy=1;dy>=0;--dy){auto b=block(add(next,{0,dy,0}),true);if(!air(b)&&(!terrain(b)||important(b)))throw Failure("unsafe_navigation","通道有非天然障碍，停止施工");}
-    if(!support(block(floor,true)))place(floor,material.empty()?filler():material);
-    for(int dy=1;dy>=0;--dy)if(!air(block(add(next,{0,dy,0}),true))){P cell=add(next,{0,dy,0});auto obstacle=block(cell,true);tool(false,name(obstacle));dig(cell,ends(name(obstacle),"_ore"),false,false);}
+    if(!allowOpenSpace&&!recordedPassage(next)&&exposedAhead(next,v))throw Failure("open_space_ahead","新开挖位置侧面连通到未确认的开放空间，记录边界并保留退路",{{"pos",jp(next)}});
+    if(stand(next)){feet=rawMove(next);if(sweep)sweepVisibleOres(next);continue;}
+    for(int dy=1;dy>=0;--dy){auto b=block(add(next,{0,dy,0}));if(!air(b)&&(!terrain(b)||important(b)))throw Failure("unsafe_navigation","通道有非天然障碍，停止施工");}
+    if(!support(block(floor)))place(floor,material.empty()?filler():material);
+    clearMiningFace({add(next,{0,1,0}),next},true);
     // Construction is necessarily cellwise. Batch movement across each newly
     // built straight stretch where reach allows; never fake long-reach digging.
     rawMove(next);feet=point(status()["pos"]);if(sweep)sweepVisibleOres(next);
@@ -377,14 +425,26 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       }
     }
     bool existing=support(block(ground));for(P q:clear)if(!passable(block(q)))existing=false;
-    if(!existing&&!allowOpenSpace&&exposedAhead(next,v))throw Failure("open_space_ahead","阶梯下一高度的新开挖位置连通到未确认的开放空间，停止继续挖掘",{{"pos",jp(next)}});
+    if(!allowOpenSpace&&!recordedPassage(next)&&exposedAhead(next,v)){
+      bool turned=false;
+      for(P heading:{P{-v[2],0,v[0]},P{v[2],0,-v[0]}}){
+        P candidate=add(feet,{heading[0],up?1:-1,heading[2]});
+        auto floor=add(candidate,{0,-1,0});
+        std::vector<P> cuts={add(feet,{0,2,0}),add(candidate,{0,2,0}),add(candidate,{0,1,0}),candidate};
+        if(!support(block(floor))||touchesLiquid(cuts)||trialChamberMarker(candidate)||exposedAhead(candidate,heading))continue;
+        v=heading;next=candidate;ground=floor;clear=std::move(cuts);start=feet;
+        existing=std::all_of(clear.begin(),clear.end(),[&](P q){return passable(block(q));});
+        turned=true;progress("staircase_cave_turn",{{"direction",jp(v)},{"target",jp(next)}});break;
+      }
+      if(!turned)throw Failure("open_space_ahead","阶梯正面及两侧均没有安全的封闭路线",{{"pos",jp(next)},{"direction",jp(v)}});
+    }
 
     // Existing stairs are traversed in medium legs (six steps ~= 8.5 blocks),
     // with the same ore sweeps at both ends as freshly excavated stairs.
     if(existing){
       int leg=1;std::vector<P> ahead;
       for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});for(int y=-1;y<=2;y++)ahead.push_back(add(q,{0,y,0}));}observe(ahead,true);
-      for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});if(!stand(q)||!air(block(add(q,{0,2,0})))||trialChamberMarker(q))break;leg=i;}
+      for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});if(!stand(q)||!air(block(add(q,{0,2,0})))||trialChamberMarker(q)||((!allowOpenSpace||caveMode)&&!recordedPassage(q)))break;leg=i;}
       next=add(feet,{v[0]*leg,(up?1:-1)*leg,v[2]*leg});feet=walkStep(next,feet);n+=leg-1;
     }else{
     for(P p:clear){
@@ -400,12 +460,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     // Ordinary rubble is picked up while walking the new stair. API collect
     // performs its own pathfinding and can leave this step before it is ready.
     try{
-      for(P p:clear){
-        const auto obstacle=block(p);
-        if(passable(obstacle))continue;
-        tool(ends(name(obstacle),"_log"),name(obstacle));
-        dig(p,false,false,false);
-      }
+      clearMiningFace(clear,false);
     }catch(const Failure& e){
       if(up||bypassedRoof||e.code!="falling_block_risk"||
          e.details.value("pos",J())!=jp(add(feet,{0,2,0}))||!bypassLooseRoof())throw;

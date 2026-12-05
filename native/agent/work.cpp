@@ -156,7 +156,7 @@ J Engine::gather(const J& p,bool wood){
 J Engine::fishbone(const J& p){
   auto initialStatus=status(false);
   const bool canExploreCaves=hasCaveArmor(inventory());
-  const bool avoidCaves=p.value("avoidCaves",false)&&!canExploreCaves;
+  const bool avoidCaves=p.value("avoidCaves",true)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
   P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",8),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
@@ -194,7 +194,9 @@ J Engine::fishbone(const J& p){
   // zero-progress cave-edge checkpoint. Committed lanes never move or turn.
   const auto previousDetour=same?saved.value("caveDetour",J()):J();
   const bool resumingCave=previousDetour.is_object()&&previousDetour.value("active",false);
-  if(!resumingCave&&!terminated()&&(!same||(saved.value("mainStep",0)==0&&!saved.value("mainFinished",false)&&saved.value("branches",J::array()).empty()))){
+  if(!same){saved={{"laneId",lane},{"dimension",dimension},{"origin",jp(origin)},{"end",jp(origin)},{"direction",jp(v)},{"length",length},{"branchLength",branch},{"branchEvery",every},{"phase","main"},{"mainStep",0},{"branchHub",every},{"branchSign",0},{"branchStep",0},{"branches",J::array()}};save();}
+  if(resumingCave&&!terminated())exploreMiningCave(point(previousDetour["checkpoint"]),saved["caveDetour"],label);
+  if(!terminated()&&saved.value("mainStep",0)==0&&!saved.value("mainFinished",false)&&saved.value("branches",J::array()).empty()){
     auto entryWorks=[&](P start,P d){
       P next=add(start,d);observe({add(next,{0,-1,0}),next,add(next,{0,1,0})},true);
       if(!support(block(add(next,{0,-1,0})))||protectedAt(next)||protectedAt(add(next,{0,1,0})))return false;
@@ -202,17 +204,19 @@ J Engine::fishbone(const J& p){
       if(air(block(next))&&air(block(add(next,{0,1,0}))))return false;
       return !avoidCaves||!exposedAhead(next,d);
     };
-    const P current=point(status()["pos"]);P selected=origin;P selectedDir=v;bool found=false;
+    const auto live=status();
+    const P current=point(live["pos"]);P selected=origin;P selectedDir=v;bool found=false;
+    if(canExploreCaves&&!resumingCave&&live.value("sky_light",J())!=15&&!trialChamberMarker(current))
+      exploreMiningCave(current,saved["caveDetour"],label);
     std::vector<P> starts{current};if(same&&point(saved["origin"])!=current)starts.push_back(point(saved["origin"]));
     for(P start:starts){if(!stand(start))continue;std::vector<P> choices{v};for(P d:dirs)if(d!=v)choices.push_back(d);
       for(P d:choices)if(entryWorks(start,d)){selected=start;selectedDir=d;found=true;break;}if(found)break;
     }
     if(!found)throw Failure("mine_entry_unavailable","附近四向均没有适合起矿道的实心岩壁；先移动到岩壁边，未开挖或改写已施工矿道",{{"laneId",lane},{"position",jp(current)}});
     if(selected!=current)navigate(selected,false);origin=selected;v=selectedDir;
-    if(same){saved["origin"]=jp(origin);saved["end"]=jp(origin);saved["direction"]=jp(v);saved["phase"]="main";saved.erase("lastPos");saved["entryVerifiedAt"]=wallms();save();}
+    saved["origin"]=jp(origin);saved["end"]=jp(origin);saved["direction"]=jp(v);saved["phase"]="main";saved.erase("lastPos");saved["entryVerifiedAt"]=wallms();save();
     progress("fishbone_entry",{{"laneId",lane},{"origin",jp(origin)},{"direction",jp(v)}});
   }
-  if(!same){saved={{"laneId",lane},{"dimension",dimension},{"origin",jp(origin)},{"end",jp(origin)},{"direction",jp(v)},{"length",length},{"branchLength",branch},{"branchEvery",every},{"phase","main"},{"mainStep",0},{"branchHub",every},{"branchSign",0},{"branchStep",0},{"branches",J::array()}};save();}
   P side={-v[2],0,v[0]};
   origin=point(saved["origin"]);P mainEnd=point(saved["end"]);int mainStep=saved.value("mainStep",0),branchHub=saved.value("branchHub",every),branchSign=saved.value("branchSign",0),branchStep=saved.value("branchStep",0);std::string phase=saved.value("phase",std::string("main"));
   length=std::clamp(saved.value("length",length),1,512);branch=std::clamp(saved.value("branchLength",branch),1,32);every=std::clamp(saved.value("branchEvery",every),2,10);
@@ -227,7 +231,6 @@ J Engine::fishbone(const J& p){
     if(canExploreCaves||(detour.is_object()&&detour.value("active",false)))
       exploreMiningCave(checkpoint,detour,"fishbone:"+lane);
   };
-  if(resumingCave&&needsMore())exploreDetour(point(previousDetour["checkpoint"]));
   bool swept=false;P lastSweep{};int sweptAt=-1;
   auto sweepNearby=[&](P returnTo){
     if((swept&&lastSweep==returnTo&&sweptAt==blocksDug)||terminated())return;
@@ -451,7 +454,7 @@ J Engine::run(std::string job,const J& p){
   if(job=="move_to"||job=="route_navigate"||job=="navigation_recover"){J q=p;if(!q.contains("target")&&!q.contains("to")){if(q.contains("pos"))q["target"]=q["pos"];else q["target"]=J::array({q.at("x"),q.at("y"),q.at("z")});}if(job=="navigation_recover")q["construct"]=true;return route(q);}
   if(job=="staircase_up"||job=="staircase_down"){
     bool up=job=="staircase_up";int steps=p.value("steps",8);P v=direction(p);
-    const bool allowOpen=p.value("allowOpenSpace",true)||hasCaveArmor(inventory());
+    const bool allowOpen=p.value("allowOpenSpace",up)||hasCaveArmor(inventory());
     std::optional<int> targetY;
     if(p.contains("targetY")){
       if(!p["targetY"].is_number_integer())throw Failure("bad_args","targetY 须为整数");
