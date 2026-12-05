@@ -81,7 +81,7 @@ bool Engine::stand(P p){
 }
 void Engine::safeStand(P p){if(!stand(p))throw Failure("unsafe_navigation","落脚点必须有实体支撑及两格净空",{{"pos",jp(p)}});}
 int Engine::count(const J& inv,const std::string& item){int n=0;std::set<int> slots;for(auto& a:inv.value("items",J::array())){if(name(a)==item){int slot=a.value("slot",-1);if(slot<0||slots.insert(slot).second)n+=a.value("count",1);}}for(auto key:{"held","offhand"})if(inv.contains(key)&&inv[key].is_object()&&name(inv[key])==item){int slot=inv[key].value("slot",-1);if(slot>=0&&slots.insert(slot).second)n+=inv[key].value("count",1);}return n;}
-std::string Engine::filler(){auto inv=inventory();for(auto n:{"cobblestone","cobbled_deepslate","dirt","netherrack"})if(count(inv,n)>0)return n;throw Failure("missing_item","缺少可安全搭路的方块");}
+std::string Engine::filler(){auto inv=inventory();for(auto n:{"cobbled_deepslate","cobblestone","deepslate","stone","dirt","netherrack"})if(count(inv,n)>0)return n;throw Failure("missing_item","背包缺少可搭路的方块（深板岩圆石、圆石、深板岩、石头、泥土或下界岩）");}
 void Engine::equip(std::string item,std::string slot){
   if(item.empty())throw Failure("bad_args","装备缺少物品名");
   if(!std::set<std::string>{"hand","off-hand","head","torso","legs","feet"}.count(slot))throw Failure("bad_args","装备栏位须为 hand/off-hand/head/torso/legs/feet");

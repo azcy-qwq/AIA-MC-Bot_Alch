@@ -393,7 +393,6 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     if(up&&material.empty()&&!support(block(ground,true))){
       const std::array<P,4> candidates={v,P{-v[2],0,v[0]},P{v[2],0,-v[0]},P{-v[0],0,-v[2]}};
-      bool foundNaturalStep=false;
       for(P heading:candidates){
         P candidate=add(feet,{heading[0],1,heading[2]}),candidateGround=add(candidate,{0,-1,0});
         std::vector<P> candidateClear={add(feet,{0,2,0}),candidate,add(candidate,{0,1,0}),add(candidate,{0,2,0})};
@@ -405,11 +404,10 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
           if(!air(obstacle)&&(important(obstacle)||liquid(obstacle)||!terrain(obstacle)||!obstacle.value("diggable",true)||protectedAt(cell))){safe=false;break;}
         }
         if(!safe)continue;
-        v=heading;next=candidate;ground=candidateGround;start=feet;foundNaturalStep=true;
+        v=heading;next=candidate;ground=candidateGround;start=feet;
         progress("staircase_up_turn",{{"direction",jp(v)},{"pos",jp(feet)},{"message","原方向无自然台阶，已改沿有支撑的地形上挖"}});
         break;
       }
-      if(!foundNaturalStep)throw Failure("natural_ascent_blocked","四个方向都没有可挖的天然上行台阶；停止采石搭脚手方块",{{"pos",jp(feet)},{"direction",jp(v)}});
     }
     std::vector<P> clear{add(feet,{0,2,0})};for(int dy=2;dy>=0;dy--)clear.push_back(add(next,{0,dy,0}));
     // The structure check just observed part of this landing. Mutations
@@ -510,8 +508,9 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
         throw Failure("unsafe_navigation","阶梯净空无法安全清理",{{"pos",jp(p)},{"block",b}});
     }
     if(up&&!support(block(ground,true))){
-      if(material.empty())throw Failure("natural_ascent_blocked","上行楼梯没有天然支撑面；不为寻找垫脚石而中断当前路线",{{"pos",jp(feet)},{"target",jp(next)}});
-      place(ground,material);
+      if(protectedAt(ground)||!air(block(ground)))
+        throw Failure("unsafe_navigation","上行台阶的垫块位置不可放置",{{"pos",jp(ground)}});
+      place(ground,material.empty()?filler():material);
     }
     // Ordinary rubble is picked up while walking the new stair. API collect
     // performs its own pathfinding and can leave this step before it is ready.

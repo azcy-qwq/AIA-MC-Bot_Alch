@@ -65,7 +65,8 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onOperator: input => runtime.operatorCommand(input), onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
-  let manual = false, operatorBusy = false;
+  let manual = false, operatorBusy = false, releaseSpectatorOnIdle = false;
+  const setManual = value => { manual = value; debugStore.state.operatorManual = value; };
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
   const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !manual && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
@@ -183,7 +184,16 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if (!stopped && active && !tacBusy && !executor.busy && !executor.queueLength) distribute(false, true).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } }));
     }, delayMs);
   };
-  const offIdle = eventBus.on("native-idle", () => setTimeout(() => distribute(false).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } })), 50));
+  const finishSpectatorOrder = () => {
+    if (!releaseSpectatorOnIdle || operatorBusy || executor.busy || executor.queueLength) return;
+    releaseSpectatorOnIdle = false;
+    setManual(false);
+    scheduleQueueEmptyRecheck();
+  };
+  const offIdle = eventBus.on("native-idle", () => {
+    finishSpectatorOrder();
+    setTimeout(() => distribute(false).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } })), 50);
+  });
   const offTacIdle = eventBus.on("tac-idle", () => {
     if (!executor.busy && !executor.queueLength) {
       distribute(false)
@@ -296,8 +306,8 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       operatorBusy = true;
       try {
         if (mode === "release") {
-          manual = false;
-          debugStore.state.operatorManual = false;
+          releaseSpectatorOnIdle = false;
+          setManual(false);
           if (!executor.busy && !executor.queueLength) scheduleQueueEmptyRecheck();
           return { ok: true, reply: "已交回自动分发，已下发动作将继续执行。", manual };
         }
@@ -305,8 +315,9 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
           strategy: strategy.currentPlan, execution: executor.snapshot(), chatEnabled: config.chat.enabled });
         if (stopped) throw new Error("Bot 已停止");
         if (mode === "ask") return { ok: true, reply: result.reply, model: config.llm.model, manual };
-        manual = true;
-        debugStore.state.operatorManual = true;
+        // A spectator order replaces the work, but inherits the previous control mode.
+        releaseSpectatorOnIdle = mode === "spectator" && (!manual || releaseSpectatorOnIdle);
+        setManual(true);
         strategy.operatorRevision++;
         distributionFailureEpoch++;
         prefetch.invalidate("人工接管");
@@ -328,7 +339,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         executor.enqueuePlan(result.plan);
         if (!tacBusy && !deathEvent && !deathRecovery) executor.resume();
         return { ok: true, ...result, model: config.llm.model, manual };
-      } finally { operatorBusy = false; }
+      } finally {
+        operatorBusy = false;
+        finishSpectatorOrder();
+      }
     },
     setChatEnabled(enabled) {
       if (typeof enabled !== "boolean") throw new Error("聊天开关需要布尔值");

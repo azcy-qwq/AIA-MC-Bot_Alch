@@ -5,15 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
-async function scenario(blockAt,run,saved,{rejectMove=false}={}){
+async function scenario(blockAt,run,saved,{rejectMove=false,carried="cobblestone"}={}){
   const dir=await mkdtemp(path.join(os.tmpdir(),"mc-route-recovery-"));
   const world={pos:[.5,64,.5],dug:new Set(),digOps:[],moves:[],controls:[],state:null};
   const key=p=>p.join(",");
+  const placed=new Map();
   const api={async request(url,{body={}}={}){
     if(url==="/status")return {ok:true,result:{alive:true,ready:true,on_ground:true,health:20,pos:world.pos,dimension:"overworld",held:{name:"stone_pickaxe",count:1,slot:36}}};
-    if(url==="/inventory")return {ok:true,result:{items:[{name:"stone_pickaxe",count:1,slot:36},{name:"cobblestone",count:64}],empty_slots:30}};
+    if(url==="/inventory")return {ok:true,result:{items:[{name:"stone_pickaxe",count:1,slot:36},{name:carried,count:64}],empty_slots:30}};
     if(url==="/find_blocks")return {ok:true,result:{blocks:[]}};
-    if(url==="/get_block")return {ok:true,result:{name:world.dug.has(key(body.pos))?"air":blockAt(body.pos),diggable:true}};
+    if(url==="/get_block")return {ok:true,result:{name:placed.get(key(body.pos))??(world.dug.has(key(body.pos))?"air":blockAt(body.pos)),diggable:true}};
+    if(url==="/place"){assert.equal(body.item,carried);placed.set(key(body.pos),body.item);return {ok:true,result:{}};}
     if(url==="/dig"){world.dug.add(key(body.pos));world.digOps.push(body);return {ok:true,result:{}};}
     if(url==="/move_to"){
       if(rejectMove)return {ok:false,error:{code:"path_not_found",message:"fixture rejects the step"}};
@@ -142,6 +144,14 @@ test("upstairs turns toward an existing natural step instead of mining blocks fo
     assert.deepEqual(world.pos,[.5,65,1.5]);
     assert.equal(world.dug.size,0);
   });
+});
+
+for(const carried of ["deepslate","cobbled_deepslate"])test("upstairs uses carried "+carried+" when all natural steps are absent",async()=>{
+  await scenario(([,y])=>y<64?"stone":"air",async(bridge,world)=>{
+    await bridge.run("staircase_up",{direction:"x",steps:1}).promise;
+    assert.deepEqual(world.pos,[1.5,65,.5]);
+    assert.equal(world.dug.size,0);
+  },undefined,{carried});
 });
 
 test("new fishbone skips provisional null lanes when checking a cave-side entry",async()=>{
