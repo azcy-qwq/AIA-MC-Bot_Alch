@@ -485,6 +485,8 @@ J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
   if(job=="inspect_state"){
+    if(p.value("exposedDebris",false))
+      return api("findBlocks",{{"types",{"ancient_debris"}},{"radius",64},{"limit",64}});
     if(p.contains("positions")){
       const auto points=p.at("positions").get<std::vector<P>>();
       if(points.size()>512)throw Failure("bad_args","一次地形探测最多512格");
@@ -689,6 +691,82 @@ J Engine::run(std::string job,const J& p){
     }
     state.erase("spectatorVein");save();
     return {{"mined",mined},{"pos",jp(target)}};
+  }
+  if(job=="mine_vein"&&p.value("types",std::vector<std::string>{})==std::vector<std::string>{"ancient_debris"}){
+    const auto found=api("findBlocks",{{"types",{"ancient_debris"}},{"radius",64},{"limit",64}});
+    const auto inv=inventory();
+    const auto wanted=p.value("targetCount",count(inv,"ancient_debris")+1);
+    for(const auto& candidate:found.at("blocks")){
+      if(count(inventory(),"ancient_debris")>=wanted)break;
+      const P ore=point(candidate.at("pos"));
+      if(p.contains("target")&&ore!=point(p.at("target")))continue;
+      if(protectedAt(ore)||name(block(ore,true))!="ancient_debris")continue;
+      const std::string pick=count(inv,"netherite_pickaxe")?"netherite_pickaxe":"diamond_pickaxe";
+      equip(pick);
+      if(p.value("sealRoute",false)){
+        P feet=point(status()["pos"]);
+        for(int step=0;step<100&&distance(feet,ore)>1&&distance(add(feet,{0,1,0}),ore)>1;++step){
+          int dx=ore[0]-feet[0],dz=ore[2]-feet[2],dy=ore[1]-feet[1];
+          int axis=std::abs(dx)>std::abs(dz)?0:2;
+          P next=feet;
+          int delta=ore[axis]-feet[axis];
+          next[axis]+=delta?(delta>0?1:-1):1;
+          next[1]+=(dy>0)-(dy<0);
+          const P head=add(next,{0,1,0}),floor=add(next,{0,-1,0});
+          std::vector<P> space{head,next};
+          if(next[1]<feet[1])space.insert(space.begin(),add(head,{0,1,0}));
+          if(next[1]>feet[1])space.insert(space.begin(),add(feet,{0,2,0}));
+          std::set<P> shell{floor};
+          for(P cell:space){
+            shell.insert(cell);shell.insert(add(cell,{0,1,0}));
+            for(P side:dirs)shell.insert(add(cell,side));
+          }
+          observe(std::vector<P>(shell.begin(),shell.end()),true);
+          const auto material=filler();
+          std::set<P> pending;
+          for(P cell:shell)if(name(block(cell))=="lava"||(cell==floor&&air(block(cell))))pending.insert(cell);
+          while(!pending.empty()){
+            const auto remaining=pending.size();
+            for(auto it=pending.begin();it!=pending.end();){
+              P cell=*it;
+              try{api("place",{{"pos",jp(cell)},{"item",material}});}
+              catch(const Failure& e){if(e.code!="no_support")throw;++it;continue;}
+              if(name(block(cell,true))!=material)throw Failure("lava_unsealed","封堵未生效",{{"pos",jp(cell)}});
+              it=pending.erase(it);
+            }
+            if(pending.size()==remaining)throw Failure("no_support","封堵格周围没有附着面",{{"pos",jp(*pending.begin())}});
+          }
+          for(P cell:space){
+            if(cell==ore||name(block(cell,true))=="ancient_debris")break;
+            if(!air(block(cell)))dig(cell,false,false,false);
+          }
+          if(!stand(next))break;
+          feet=rawMove(next,true,feet);
+          progress("debris_approach",{{"pos",jp(feet)},{"target",jp(ore)}});
+        }
+      }
+      approachHarvest(ore);
+      std::vector<P> faces{add(ore,{0,-1,0}),add(ore,{0,1,0})};
+      for(P dir:dirs)faces.push_back(add(ore,dir));
+      observe(faces,true);
+      for(P face:faces){
+        if(name(block(face))!="lava")continue;
+        const auto material=filler();
+        api("place",{{"item",material},{"pos",jp(face)}});
+        if(name(block(face,true))!=material)throw Failure("lava_unsealed","岩浆格未封住",{{"pos",jp(face)}});
+      }
+      observe(faces,true);
+      for(P face:faces)if(liquid(block(face))||name(block(face)).empty())
+        throw Failure("unsafe_excavation","矿物相邻格仍有液体或未知",{{"pos",jp(face)}});
+      if(falling(block(add(ore,{0,1,0}))))throw Failure("falling_block_risk","矿物上方有松散方块");
+      const auto before=count(inventory(),"ancient_debris");
+      equip(pick);
+      if(name(block(ore,true))!="ancient_debris")continue;
+      api("dig",{{"pos",jp(ore)},{"in_place",true},{"collect",true}});
+      collectHarvestDrop(ore,"ancient_debris",before);
+    }
+    const auto total=count(inventory(),"ancient_debris");
+    return {{"currentCount",total},{"targetReached",total>=wanted},{"visible",found.at("blocks")}};
   }
   if(job=="explore_cave"||job=="gather_resources"){J q=p;q["mode"]=job=="explore_cave"?"cave":"surface";return explore(q);}
   if(job=="enchant_equipment"||job=="build_enchanting_area"){J q=p;q["mode"]=job=="build_enchanting_area"?"build":"enchant";return enchanting(q);}
