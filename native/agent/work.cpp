@@ -554,6 +554,8 @@ J Engine::run(std::string job,const J& p){
   if(job=="move_to"&&p.value("coveredTunnel",false))
     return coveredNetherRoute(*this,point(p.at("target")),std::clamp(p.value("steps",24),1,64));
   if(job=="inspect_state"){
+    if(p.value("nearbyChests",false))
+      return api("findBlocks",{{"types",{"chest","trapped_chest"}},{"radius",64},{"limit",16}});
     if(p.value("workbenchSupplies",false))
       return api("findBlocks",{{"types",{"crafting_table","crimson_stem","warped_stem","crimson_planks","warped_planks"}},{"radius",64},{"limit",16}});
     if(p.value("exposedDebris",false))
@@ -574,6 +576,14 @@ J Engine::run(std::string job,const J& p){
               {"spiders",api("getEntities",{{"types",{"spider","cave_spider"}},{"radius",96}})}};
     }
     return state;
+  }
+  if(job=="open_chest"){
+    P target=point(p.at("target"));
+    const auto kind=name(block(target,true));
+    if(kind!="chest"&&kind!="trapped_chest")throw Failure("invalid_target","目标不是箱子",{{"pos",jp(target)}});
+    approach(target);
+    api("windowView",{{"target",{{"pos",jp(target)}}}});
+    return {{"opened",true},{"pos",jp(target)}};
   }
   if(job=="collect_seeds")return collectSeeds(p);
   if(job=="interact"){
@@ -614,6 +624,13 @@ J Engine::run(std::string job,const J& p){
       if(name(block(above,true))!="wheat")throw Failure("plant_not_applied","右键后未确认耕地上出现小麦",{{"pos",jp(soil)}});
       state["earlyGameSeedPlanted"]=true;state["earlyGameSeedPos"]=jp(soil);save();
       return result;
+    }
+    if(p.contains("pos")&&!p.contains("entity_id")){
+      const P pos=point(p.at("pos"));
+      J request=p;
+      request.erase("pos");
+      request["x"]=pos[0];request["y"]=pos[1];request["z"]=pos[2];
+      return api("interact",request);
     }
     return api("interact",p);
   }

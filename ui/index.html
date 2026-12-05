@@ -117,6 +117,7 @@
           <label class="session-unlimited"><input id="session-unlimited" type="checkbox" checked> 不限制 Token 用量</label>
           <label>输入 Token 上限<input id="session-input" type="number" min="1" step="1" value="8000000" required></label>
           <label>输出 Token 上限<input id="session-output" type="number" min="1" step="1" value="1500000" required></label>
+          <label class="session-unlimited"><input id="session-model-dispatch" type="checkbox"> 由 LLM 分发本轮指定目标</label>
           <label class="session-goal">本轮目标<textarea id="session-goal" rows="3" maxlength="20000" placeholder="填写这一轮要完成的目标；以当前背包、装备和环境为准。" required></textarea></label>
         </div>
         <div class="session-new-foot"><p class="helper-text">新一轮按以上设置重新计时、单独计量。旧用量与未结算预留会归档，记忆、背包和脚本进度保留。运行中请先停止 Agent。</p><button type="button" class="start-button" id="new-session">开启新一轮并启动</button></div>

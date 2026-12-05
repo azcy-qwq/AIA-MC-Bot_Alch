@@ -29,6 +29,7 @@ function renderSessionControls(state) {
       $("#session-input").value = String(session.tokenBudget?.input || 8000000);
       $("#session-output").value = String(session.tokenBudget?.output || 1500000);
       $("#session-unlimited").checked = !session.tokenBudget;
+      $("#session-model-dispatch").checked = session.modelDispatch === true;
       $("#session-goal").value = session.planningGoal || "";
     }
   }
@@ -114,7 +115,7 @@ $("#new-session").addEventListener("click", async () => {
   for (const id of ["session-hours", "session-goal", ...($("#session-unlimited").checked ? [] : ["session-input", "session-output"])]) if (!$(`#${id}`).reportValidity()) return;
   setControlBusy(true); $("#control-error").textContent = "正在归档上一轮并启动新一轮…";
   try {
-    const response = await fetch("/api/runtime/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ durationHours: Number($("#session-hours").value), unlimitedTokens: $("#session-unlimited").checked, inputTokens: Number($("#session-input").value), outputTokens: Number($("#session-output").value), planningGoal: $("#session-goal").value.trim(), config: launchInput() }) });
+    const response = await fetch("/api/runtime/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ durationHours: Number($("#session-hours").value), unlimitedTokens: $("#session-unlimited").checked, inputTokens: Number($("#session-input").value), outputTokens: Number($("#session-output").value), modelDispatch: $("#session-model-dispatch").checked, planningGoal: $("#session-goal").value.trim(), config: launchInput() }) });
     const result = await readResponse(response);
     if (!response.ok || result.ok === false) throw new Error(result.error || `开启失败 (${response.status})`);
     $("#mc-password").value = ""; $("#llm-api-key").value = "";

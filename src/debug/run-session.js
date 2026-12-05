@@ -16,7 +16,7 @@ export function validateRunSession(input) {
   if (!unlimitedTokens && ![inputTokens, outputTokens].every(value => Number.isSafeInteger(value) && value > 0)) throw new Error("输入、输出Token上限都必须是正整数");
   const planningGoal = typeof input.planningGoal === "string" ? input.planningGoal.trim() : "";
   if (!planningGoal || planningGoal.length > 20000) throw new Error("请填写本轮目标，长度不超过20000字");
-  return { durationHours, inputTokens: unlimitedTokens ? null : inputTokens, outputTokens: unlimitedTokens ? null : outputTokens, unlimitedTokens, planningGoal };
+  return { durationHours, inputTokens: unlimitedTokens ? null : inputTokens, outputTokens: unlimitedTokens ? null : outputTokens, unlimitedTokens, planningGoal, modelDispatch: input.modelDispatch === true };
 }
 
 // Only called with the supervisor lock held and no live worker. Archive the old
@@ -39,7 +39,7 @@ export async function createRunSession(input, {
   const session = {
     version: 4, id, active: true, goal: "custom", startedAt,
     deadline: startedAt + Math.round(settings.durationHours * 3600000),
-    planningGoal: settings.planningGoal,
+    planningGoal: settings.planningGoal, modelDispatch: settings.modelDispatch,
     ...(settings.unlimitedTokens ? {} : { tokenBudget: { input: settings.inputTokens, output: settings.outputTokens } }), reportFile
   };
   const tokenLimitText = settings.unlimitedTokens ? "Token 不限额" : `输入上限${settings.inputTokens}，输出上限${settings.outputTokens}`;

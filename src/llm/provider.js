@@ -132,7 +132,10 @@ export class OpenAICompatibleProvider {
     return this.complete(this.providerName, SYSTEM_PROMPT(chatEnabled), { layer: "distribution", layer_context: context, activePlan }, 0.2, { signal });
   }
   createAutomationPlan({ context, activePlan, noThink = false, chatEnabled = false, signal }) {
-    const system = QWEN_DISPATCH_REFERENCE + (chatEnabled
+    const instructions = context?.requestedGoal
+      ? "根据 requestedGoal、当前观察和 recentGoalSteps 分发本轮指定目标。保留用户的顺序、坐标、条件和停止点。只返回 JSON {rationale,tasks:[{title,goal,actions:[{type,params}]}],goalComplete}。动作只能来自 scriptCatalog。坐标未知先调查。只开箱用 open_chest。取得完成回执后返回 goalComplete:true 和空 tasks。"
+      : QWEN_DISPATCH_REFERENCE;
+    const system = instructions + (chatEnabled
       ? "\n游戏聊天已由 GUI 授权，只可用目录中的 chat 脚本。"
       : "\nGUI 游戏聊天开关已关闭，严禁输出或调用 chat。");
     return this.complete("distribution", system, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink, signal });

@@ -6,7 +6,7 @@ import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
 for (const scenario of ["incoming", "embedded", "no shield", "missing material", "lost placement", "displaced", "obstruction", "wrong height", "wrong dimension", "cancel"]) {
-  test("spectator guarded bridge: " + scenario, async () => {
+  test("guarded bridge: " + scenario, async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "mc-guarded-bridge-"));
     let pos = [.5,64,.5], placed = false, scans = 0;
     const calls = [], looks = [], moves = [], postures = [];

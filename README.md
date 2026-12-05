@@ -64,7 +64,7 @@ npm run ui
 
 UI 展示长期 Strategy、Distribution、正在执行的 C++ 脚本、待执行队列、工具/API 请求、周围环境、库存、错误、模型 Token 和脚本运行时间占比。Distribution 在任务开始后便可并行准备后续任务。Tac 在单独的常驻 C++ 进程内运行，不需要为周期性风险检测调用 LLM。
 
-默认由程序分发任务。Strategy 和 Reflection 可以调用配置的模型。历史累计中的 Reflection 用量单列，会话预算总计包含 Reflection。`data/native-state.json` 保存锚点、路线、工作区和待恢复死亡信息；Strategy、Memory、Reflection 及 LLM 对话另存于 `data/`。
+普通会话由程序分发任务。在启动控制勾选“由 LLM 分发本轮指定目标”后，模型按本轮目标选择脚本，C++ 执行并返回结果。Strategy 和 Reflection 可以调用配置的模型。历史累计中的 Reflection 用量单列，会话预算总计包含 Reflection。`data/native-state.json` 保存锚点、路线、工作区和待恢复死亡信息；Strategy、Memory、Reflection 及 LLM 对话另存于 `data/`。
 
 ## 验证
 

@@ -60,10 +60,10 @@ test("unlimited-token sessions show usage without a ceiling", async () => {
 test("new-round button sends explicit duration, separate budgets and goal only when clicked", async () => {
   const { node, requests } = await ui();
   assert.equal(requests.filter(x => x.url === "/api/runtime/session").length, 0);
-  node("#session-hours").value = "4"; node("#session-input").value = "8000000"; node("#session-output").value = "1500000"; node("#session-goal").value = " 附魔装备 ";
+  node("#session-hours").value = "4"; node("#session-input").value = "8000000"; node("#session-output").value = "1500000"; node("#session-goal").value = " 附魔装备 "; node("#session-model-dispatch").checked = true;
   await node("#new-session").listeners.click();
   const call = requests.find(x => x.url === "/api/runtime/session"), payload = JSON.parse(call.options.body);
-  assert.equal(payload.durationHours, 4); assert.equal(payload.inputTokens, 8000000); assert.equal(payload.outputTokens, 1500000); assert.equal(payload.planningGoal, "附魔装备");
+  assert.equal(payload.durationHours, 4); assert.equal(payload.inputTokens, 8000000); assert.equal(payload.outputTokens, 1500000); assert.equal(payload.planningGoal, "附魔装备"); assert.equal(payload.modelDispatch, true);
   assert.match(node("#control-error").textContent, /新一轮已启动/);
 });
 

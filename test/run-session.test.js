@@ -15,7 +15,8 @@ test("a new run archives usage and reservations before switching identity, witho
   try {
     await writeFile(options.sessionFile, JSON.stringify(previous)); await writeFile(options.ledgerFile, JSON.stringify(ledger));
     await writeFile(path.join(dir, "memory.json"), '{"keep":true}');
-    const { session, archiveFile } = await createRunSession(input, options);
+    const { session, archiveFile } = await createRunSession({ ...input, modelDispatch: true }, options);
+    assert.equal(session.modelDispatch, true);
     assert.equal(session.active, true); assert.equal(session.startedAt, 2000); assert.equal(session.deadline, 14402000);
     assert.deepEqual(session.tokenBudget, { input: 8000000, output: 1500000 });
     const archived = JSON.parse(await readFile(archiveFile, "utf8"));

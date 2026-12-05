@@ -1,3 +1,4 @@
+import { SessionBudget } from "./llm/session-budget.js";
 import { Agent } from "../base.js";
 import { assertCredentials, loadConfig } from "./config.js";
 import { EventBus } from "./core/events.js";
@@ -60,13 +61,15 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const progressSnapshot = () => progressLedger.snapshot();
   const inventoryBrief = inventory => bridge.inventoryBrief(inventory);
   const strategy = new StrategicEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minReplanMs: config.intervals.strategicMinReplanMs || STRATEGIC_INTERVAL_MS, routeMemory: routes, memory, memoryArchive: archive, inventoryBrief, filePath: config.runtimeState?.filePath || "data/runtime-state.json" });
-  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", isChatEnabled: () => Boolean(config.chat.enabled), earlyGame: config.earlyGame !== false, programmaticOnly: config.distribution?.programmaticOnly !== false });
+  const session = new SessionBudget(config.sessionBudget).session();
+  const goalSession = session?.active && session.modelDispatch && session.planningGoal ? session : null;
+  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", isChatEnabled: () => Boolean(config.chat.enabled), earlyGame: config.earlyGame !== false, goalSession, programmaticOnly: !goalSession && config.distribution?.programmaticOnly !== false });
   const reflection = new ReflectionEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
-  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
+  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => !goalSession && active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
   const input = () => ({ environment: worldModel.latest, events: [...(debugStore.snapshot().timeline || []), ...(debugStore.snapshot().toolCalls || [])], currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: archive.snapshot() });
   const waitReady = async () => { for (let i = 0; i < 90; i++) { try { const s = (await client.status()).result;if(s?.ready&&s.alive)return s; } catch {} await new Promise(r => setTimeout(r, 1000)); } throw new Error("等待 Agent 就绪超时"); };
@@ -100,6 +103,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     reportProgressInGame(`进度：${data.task?.title || data.action.type}进行中（${progress.phase}）`, "long-task-progress");
   });
   const runDistribution = async (nextTask = false, allowBusy = false, speculative = false, repair = false) => {
+    if (distribution.goalComplete || (goalSession && (executor.busy || executor.queueLength))) return;
     if (stopped || !active || tacBusy || deathEvent || deathRecovery || (!allowBusy && (executor.busy || executor.queueLength))) return;
     if (distribution.lastFailure?.error?.code === "api_compatibility_unresolved") {
       eventBus.emit("distribution-blocked", { reason: distribution.lastFailure.error.message, error: distribution.lastFailure.error });
@@ -174,7 +178,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   });
   const scheduleQueueEmptyRecheck = () => {
     clearTimeout(queueEmptyTimer);
-    if (stopped || !active || tacBusy || executor.busy || executor.queueLength) return;
+    if (distribution.goalComplete || stopped || !active || tacBusy || executor.busy || executor.queueLength) return;
     const delayMs = distribution.modelBlocked ? 30000 : Math.min(30000, 1000 * (2 ** queueEmptyAttempt++));
     eventBus.emit("distribution-idle-recheck", { delayMs, attempt: queueEmptyAttempt });
     queueEmptyTimer = setTimeout(() => {
