@@ -160,7 +160,7 @@ public final class SpectatorCommands {
 
     private static int say(String text) {
         Minecraft client = Minecraft.getInstance();
-        if (client != null && client.player != null) client.gui.getChat().addMessage(Component.literal("[Alch] " + text));
+        if (client != null && client.player != null) client.gui.setOverlayMessage(Component.literal("[Alch] " + text), false);
         return 0;
     }
 }
