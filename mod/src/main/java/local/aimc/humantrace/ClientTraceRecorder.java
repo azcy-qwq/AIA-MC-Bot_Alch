@@ -41,7 +41,6 @@ import java.util.concurrent.TimeUnit;
 
 @EventBusSubscriber(modid = HumanTraceMod.MOD_ID, value = Dist.CLIENT)
 public final class ClientTraceRecorder {
-    private static final Minecraft MC = Minecraft.getInstance();
     private static final Path CONFIG_PATH = Path.of("config", "humantrace-client.properties");
     private static final ConcurrentLinkedQueue<JsonObject> QUEUE = new ConcurrentLinkedQueue<>();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -69,29 +68,31 @@ public final class ClientTraceRecorder {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         if (!Boolean.parseBoolean(CONFIG.getProperty("enabled", "true"))) return;
-        LocalPlayer player = MC.player;
-        if (player == null || MC.level == null) {
+        Minecraft client = Minecraft.getInstance();
+        if (client == null) return;
+        LocalPlayer player = client.player;
+        if (player == null || client.level == null) {
             previousPosition = null;
             previousLevel = null;
             return;
         }
         ticks++;
         if (!announced) {
-            MC.gui.getChat().addMessage(Component.literal("[Human Trace] 本机轨迹采集已启用；发送目标：" + ENDPOINT));
+            client.gui.getChat().addMessage(Component.literal("[Human Trace] 本机轨迹采集已启用；发送目标：" + ENDPOINT));
             announced = true;
         }
-        if (previousLevel != MC.level) {
-            previousLevel = MC.level;
+        if (previousLevel != client.level) {
+            previousLevel = client.level;
             previousPosition = null;
             record("observation", "world_session_start", null, player, null);
         }
 
-        boolean attack = MC.options.keyAttack.isDown();
-        boolean use = MC.options.keyUse.isDown();
-        boolean jump = MC.options.keyJump.isDown();
-        boolean sneak = MC.options.keyShift.isDown();
-        if (attack && !lastAttack) recordClick("attack", player);
-        if (use && !lastUse) recordClick("use", player);
+        boolean attack = client.options.keyAttack.isDown();
+        boolean use = client.options.keyUse.isDown();
+        boolean jump = client.options.keyJump.isDown();
+        boolean sneak = client.options.keyShift.isDown();
+        if (attack && !lastAttack) recordClick(client, "attack", player);
+        if (use && !lastUse) recordClick(client, "use", player);
         if (jump && !lastJump) record("jump", "jump_pressed", null, player, null);
         if (sneak != lastSneak) record("sneak", sneak ? "started" : "stopped", null, player, null);
         lastAttack = attack;
@@ -105,8 +106,8 @@ public final class ClientTraceRecorder {
             movement.addProperty("dx", position.x - previousPosition.x);
             movement.addProperty("dy", position.y - previousPosition.y);
             movement.addProperty("dz", position.z - previousPosition.z);
-            movement.addProperty("forward", MC.options.keyUp.isDown() ? 1 : MC.options.keyDown.isDown() ? -1 : 0);
-            movement.addProperty("strafe", MC.options.keyLeft.isDown() ? 1 : MC.options.keyRight.isDown() ? -1 : 0);
+            movement.addProperty("forward", client.options.keyUp.isDown() ? 1 : client.options.keyDown.isDown() ? -1 : 0);
+            movement.addProperty("strafe", client.options.keyLeft.isDown() ? 1 : client.options.keyRight.isDown() ? -1 : 0);
             movement.addProperty("sprinting", player.isSprinting());
             record("move", "position_delta", null, player, movement);
             lastMoveAt = ticks;
@@ -146,16 +147,16 @@ public final class ClientTraceRecorder {
             state.addProperty("sneaking", player.isShiftKeyDown());
             state.addProperty("heldItem", itemName(player.getMainHandItem()));
             state.addProperty("offhandItem", itemName(player.getOffhandItem()));
-            state.add("nearbyEntities", nearbyEntities(player));
+            state.add("nearbyEntities", nearbyEntities(client, player));
             record("observation", "snapshot", null, player, state);
             lastObservationAt = now;
         }
     }
 
-    private static void recordClick(String button, LocalPlayer player) {
-        HitResult hit = MC.hitResult;
+    private static void recordClick(Minecraft client, String button, LocalPlayer player) {
+        HitResult hit = client.hitResult;
         if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
-            BlockState state = MC.level.getBlockState(blockHit.getBlockPos());
+            BlockState state = client.level.getBlockState(blockHit.getBlockPos());
             JsonObject target = blockTarget(blockHit.getBlockPos(), state);
             target.addProperty("heldItem", itemName(player.getMainHandItem()));
             record(button.equals("attack") ? "mine" : "interact", button.equals("attack") ? "block_break_attempt" : "block_use_input", target, player, null);
@@ -177,9 +178,9 @@ public final class ClientTraceRecorder {
         return target;
     }
 
-    private static JsonArray nearbyEntities(LocalPlayer player) {
+    private static JsonArray nearbyEntities(Minecraft client, LocalPlayer player) {
         JsonArray entities = new JsonArray();
-        for (Entity entity : MC.level.entitiesForRendering()) {
+        for (Entity entity : client.level.entitiesForRendering()) {
             if (entity == player || entity instanceof Player) continue;
             double distance = entity.distanceTo(player);
             if (distance > 12 || entities.size() >= 16) continue;

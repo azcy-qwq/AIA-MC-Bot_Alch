@@ -32,7 +32,6 @@ import java.time.Duration;
 
 @EventBusSubscriber(modid = HumanTraceMod.MOD_ID, value = Dist.CLIENT)
 public final class SpectatorCommands {
-    private static final Minecraft MC = Minecraft.getInstance();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private static final URI OPERATOR = URI.create("http://127.0.0.1:4173/api/debug/operator");
     private static boolean sending;
@@ -59,14 +58,16 @@ public final class SpectatorCommands {
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
+        Minecraft client = Minecraft.getInstance();
+        if (client == null) return;
         boolean handled = false;
         for (var binding : BINDINGS) {
             while (binding.key().consumeClick()) {
-                if (handled || MC.screen != null || MC.player == null || !MC.player.isSpectator()) continue;
+                if (handled || client.screen != null || client.player == null || !client.player.isSpectator()) continue;
                 handled = true;
                 if (binding.operation().equals("selection")) {
                     selected = (selected + 1) % SELECTIONS.size();
-                    MC.gui.setOverlayMessage(Component.translatable("alch.selection." + SELECTIONS.get(selected)), false);
+                    client.gui.setOverlayMessage(Component.translatable("alch.selection." + SELECTIONS.get(selected)), false);
                 } else {
                     order(binding.operation(), SELECTIONS.get(selected), true);
                 }
@@ -89,11 +90,13 @@ public final class SpectatorCommands {
     }
 
     private static int order(String operation, String selection, boolean confirm) {
-        var player = MC.player;
-        if (player == null || MC.level == null) return 0;
+        Minecraft client = Minecraft.getInstance();
+        if (client == null) return 0;
+        var player = client.player;
+        if (player == null || client.level == null) return 0;
         if (sending) return say("上一条指令还在提交中");
         if (!player.isSpectator()) return say("请先进入旁观模式");
-        var level = MC.level;
+        var level = client.level;
         JsonObject body = new JsonObject();
         Component summary;
         if (operation.equals("release")) {
@@ -108,8 +111,8 @@ public final class SpectatorCommands {
                     return say("准星 128 格内没有指中方块");
                 target = operation.equals("walk") ? hit.getBlockPos().relative(hit.getDirection()) : hit.getBlockPos();
             }
-            if (!MC.level.hasChunkAt(target)) return say("目标区块尚未加载");
-            var state = MC.level.getBlockState(target);
+            if (!client.level.hasChunkAt(target)) return say("目标区块尚未加载");
+            var state = client.level.getBlockState(target);
             String block = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
             if (operation.equals("dig") && state.isAir()) return say("目标是空气。玩家脚下的方块请用 below");
             if (operation.equals("vein") && !block.endsWith("_ore")) return say("请选择矿脉中的一块矿石");
@@ -117,34 +120,34 @@ public final class SpectatorCommands {
             pos.add(target.getX()); pos.add(target.getY()); pos.add(target.getZ());
             body.addProperty("mode", "spectator");
             body.addProperty("operation", operation);
-            body.addProperty("dimension", MC.level.dimension().identifier().toString().replaceFirst("^minecraft:", ""));
+            body.addProperty("dimension", client.level.dimension().identifier().toString().replaceFirst("^minecraft:", ""));
             body.addProperty("block", block);
             body.add("target", pos);
             summary = Component.translatable("alch.target", Component.translatable("alch.selection." + selection),
                     level.dimension().identifier().toString(), target.toShortString(), state.getBlock().getName());
         }
         if (confirm) {
-            MC.setScreen(new ConfirmScreen(accepted -> {
-                MC.setScreen(null);
+            client.setScreen(new ConfirmScreen(accepted -> {
+                client.setScreen(null);
                 if (!accepted) return;
-                if (MC.player != player || MC.level != level || !player.isSpectator()) {
+                if (client.player != player || client.level != level || !player.isSpectator()) {
                     say("旁观状态或世界已改变，请重新选点");
                     return;
                 }
-                if (!sending) send(body);
+                if (!sending) send(client, body);
             }, Component.translatable("alch.confirm", Component.translatable("key.humantrace." + operation)),
                     summary, Component.translatable("alch.send"), Component.translatable("gui.cancel")));
-        } else send(body);
+        } else send(client, body);
         return 1;
     }
 
-    private static void send(JsonObject body) {
+    private static void send(Minecraft client, JsonObject body) {
         sending = true;
         var request = HttpRequest.newBuilder(OPERATOR).timeout(Duration.ofSeconds(155))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
         HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) ->
-            MC.execute(() -> {
+            client.execute(() -> {
                 sending = false;
                 if (error != null) { say("未收到本地调试台回执：" + error.getMessage()); return; }
                 try {
@@ -156,7 +159,8 @@ public final class SpectatorCommands {
     }
 
     private static int say(String text) {
-        if (MC.player != null) MC.gui.getChat().addMessage(Component.literal("[Alch] " + text));
+        Minecraft client = Minecraft.getInstance();
+        if (client != null && client.player != null) client.gui.getChat().addMessage(Component.literal("[Alch] " + text));
         return 0;
     }
 }
