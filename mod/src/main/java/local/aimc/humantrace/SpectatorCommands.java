@@ -19,8 +19,14 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -126,13 +132,28 @@ public final class SpectatorCommands {
             BlockPos target = player.blockPosition();
             if (selection.equals("below")) target = target.below();
             if (selection.equals("look")) {
-                var ray = player.pick(128, 1.0F, false);
+                boolean walking = operation.equals("walk");
+                HitResult ray;
+                if (walking) {
+                    var eye = player.getEyePosition(1.0F);
+                    var end = eye.add(player.getViewVector(1.0F).scale(128));
+                    ray = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player) {
+                        @Override public VoxelShape getBlockShape(BlockState state, BlockGetter world, BlockPos pos) {
+                            if (state.is(Blocks.NETHER_PORTAL)) return Shapes.block();
+                            return super.getBlockShape(state, world, pos);
+                        }
+                    });
+                } else ray = player.pick(128, 1.0F, false);
                 if (!(ray instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK)
                     return say("准星 128 格内没有指中方块");
-                target = operation.equals("walk") || placing
-                        ? hit.getBlockPos().relative(hit.getDirection()) : hit.getBlockPos();
+                target = hit.getBlockPos();
+                if (placing || (walking && !level.getBlockState(target).is(Blocks.NETHER_PORTAL)))
+                    target = target.relative(hit.getDirection());
             }
             if (!client.level.hasChunkAt(target)) return say("目标区块尚未加载");
+            if (operation.equals("walk") && level.getBlockState(target).is(Blocks.NETHER_PORTAL)) {
+                while (level.getBlockState(target.below()).is(Blocks.NETHER_PORTAL)) target = target.below();
+            }
             var state = client.level.getBlockState(target);
             String block = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
             if (operation.equals("dig") && state.isAir()) return say("目标是空气。玩家脚下的方块请用 below");

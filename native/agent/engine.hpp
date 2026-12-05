@@ -41,7 +41,7 @@ inline bool passable(const J& b){static const std::set<std::string> plants={"gra
 inline bool leatherAnimal(const J& e){return std::set<std::string>{"cow","mooshroom","horse","donkey","mule"}.count(name(e))&&!e.value("baby",false)&&!e.value("is_baby",false)&&!e.value("tamed",false)&&!e.value("is_tamed",false)&&(!e.contains("age")||!e["age"].is_number()||e["age"].get<double>()>=0)&&(!e.contains("owner")||e["owner"].is_null()||e["owner"]=="")&&(!e.contains("custom_name")||e["custom_name"].is_null()||e["custom_name"]=="");}
 inline bool liquid(const J& b){auto n=name(b);return n=="water"||n=="lava"||n=="flowing_water"||n=="flowing_lava"||n=="bubble_column";}
 inline bool important(const J& b){auto n=name(b);return n=="bedrock"||n=="barrier"||n=="void_air"||n=="enchanting_table"||n=="bookshelf"||n=="chest"||n=="trapped_chest"||n=="crafting_table"||n=="furnace"||n=="blast_furnace"||n=="smoker"||n=="ender_chest"||ends(n,"_bed")||ends(n,"_shulker_box")||n.find("portal")!=std::string::npos;}
-inline bool support(const J& b){auto n=name(b);return !n.empty()&&!passable(b)&&!liquid(b)&&n!="void_air"&&n!="fire"&&n!="soul_fire"&&n!="cobweb"&&n!="ladder"&&n!="vine"&&n!="snow"&&!ends(n,"_sapling")&&!ends(n,"_flower")&&!ends(n,"_carpet")&&!ends(n,"_slab")&&!ends(n,"_stairs")&&!ends(n,"_fence")&&!ends(n,"_wall")&&!ends(n,"_trapdoor");}
+inline bool support(const J& b){auto n=name(b);return !n.empty()&&n!="nether_portal"&&!passable(b)&&!liquid(b)&&n!="void_air"&&n!="fire"&&n!="soul_fire"&&n!="cobweb"&&n!="ladder"&&n!="vine"&&n!="snow"&&!ends(n,"_sapling")&&!ends(n,"_flower")&&!ends(n,"_carpet")&&!ends(n,"_slab")&&!ends(n,"_stairs")&&!ends(n,"_fence")&&!ends(n,"_wall")&&!ends(n,"_trapdoor");}
 inline bool falling(const J& b){return name(b)=="sand"||name(b)=="gravel"||name(b)=="red_sand";}
 inline bool terrain(const J& b){static const std::set<std::string>s={"stone","dirt","grass_block","coarse_dirt","rooted_dirt","clay","deepslate","cobblestone","cobbled_deepslate","tuff","granite","diorite","andesite","netherrack","calcite","dripstone_block","smooth_basalt","basalt","blackstone","snow"};return s.count(name(b))||falling(b)||ends(name(b),"_ore");}
 inline const std::array<P,4> dirs={P{1,0,0},P{-1,0,0},P{0,0,1},P{0,0,-1}};
@@ -89,6 +89,8 @@ inline P direction(const J& p){auto d=p.value("direction",J("z"));if(d.is_array(
 inline std::string entityItem(std::string n){if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto x=n.rfind('x');if(x!=std::string::npos&&x+1<n.size()&&std::all_of(n.begin()+x+1,n.end(),[](unsigned char c){return std::isdigit(c);}))n=n.substr(0,x);return n;}
 class Engine {
   bool groundWoodHarvest=false;
+  std::optional<P> manualPortalLanding;
+  P resolveWalkLanding(P target);
   int sequence=0; std::string stateFile; J state; std::string dimension; std::map<P,J> cache;
   long long began=clockms(); int operations=0; int blocksDug=0; int inventoryCleanupAt=-32, toolMaintenanceAt=-32; std::string lastOp, preferredTool; J lastParams; bool rescue=false; bool digCompatibilityAttempted=false; bool sweepingOres=false;
  public:
@@ -112,7 +114,7 @@ class Engine {
   void illuminate(P feet,P heading=P{0,0,0});
   void illuminate(P feet,P heading,const J& current,const J* knownInventory);
   std::optional<P> trialChamberMarker(P feet);
-  void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true,bool ironWork=false,std::optional<P> origin=std::nullopt); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
+  P navigate(P goal,bool construct=false,bool manualWalk=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true,bool ironWork=false,std::optional<P> origin=std::nullopt); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false,bool surfaceOnly=false,bool resourceAccess=false);
   void collectHarvestDrop(P pos,const std::string& item,int before,bool surfaceOnly=false);
   void approachHarvest(P target,bool surfaceOnly=false);

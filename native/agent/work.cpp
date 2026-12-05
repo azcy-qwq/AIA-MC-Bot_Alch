@@ -547,13 +547,14 @@ J Engine::run(std::string job,const J& p){
     const auto live=status(false);
     if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
       throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
-    const P feet=point(live.at("pos")),target=point(p.at("target"));
-    if(feet!=target){
-      if(distance(feet,target)<=9.5){
-        safeStand(target);
-        rawMove(target,true,feet);
-      }else navigate(target,false);
-    }
+    const P feet=point(live.at("pos"));
+    P target=point(p.at("target"));
+    if(distance(feet,target)<=9.5){
+      target=resolveWalkLanding(target);
+      safeStand(target);
+      if(feet!=target&&distance(feet,target)<=9.5)rawMove(target,true,feet);
+      else if(feet!=target)navigate(target,false);
+    }else target=navigate(target,false,true);
     return {{"reached",true},{"pos",jp(target)}};
   }
   // Check live status again at execution. A queued resource plan can outlive

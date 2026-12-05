@@ -1,5 +1,13 @@
 #include "engine.hpp"
 namespace mc {
+P Engine::resolveWalkLanding(P target){
+  observe({add(target,{0,-1,0}),target,add(target,{0,1,0})});
+  if(name(block(target))!="nether_portal")return target;
+  // Older spectator clients can select a cell halfway up the portal.
+  while(name(block(add(target,{0,-1,0})))=="nether_portal")target[1]--;
+  manualPortalLanding=target;
+  return target;
+}
 P Engine::rawMove(P p,bool requireStand,std::optional<P> knownOrigin){
   J origin=knownOrigin?J::array({(*knownOrigin)[0]+0.5,(*knownOrigin)[1],(*knownOrigin)[2]+0.5}):status()["pos"];
   const double actualDistance=std::hypot(origin[0].get<double>()-p[0]-0.5,origin[1].get<double>()-p[1],origin[2].get<double>()-p[2]-0.5);
@@ -15,6 +23,7 @@ P Engine::rawMove(P p,bool requireStand,std::optional<P> knownOrigin){
   auto s=actualJson.is_array()&&actualJson.size()==3?J{{"pos",actualJson}}:status();
   auto actual=point(s["pos"]);if(actual!=p)throw Failure("navigation_failed","移动后所在方块不符合当前段目标",{{"target",jp(p)},{"actual",s["pos"]}});
   if(requireStand&&!knownOrigin)safeStand(actual);
+  if(manualPortalLanding==actual)return actual;
   // Downstairs has no support precondition. Record the reached cell only
   // after observing its actual support and clearance, so it can be reused.
   if(knownOrigin||requireStand||stand(actual)){auto& cells=state["traversedCells"];if(!cells.is_object())cells=J::object();if(cells.size()>=8192)cells.erase(cells.begin());cells[dimension+":"+jp(actual).dump()]=wallms();save();}
@@ -191,13 +200,19 @@ void Engine::corridor(P target,std::string material,bool allowOpenSpace,bool swe
     if(sweep)mineExposed(next,scanOpenFaces(*this,passage,next),nullptr,ironWork);
   }
 }
-void Engine::navigate(P goal,bool construct){
+P Engine::navigate(P goal,bool construct,bool manualWalk){
   auto s=status();P start=point(s["pos"]);std::vector<P> recorded{start};
   // In an enclosed underground route, settle height before horizontal work.
   if(construct&&std::abs(start[1]-goal[1])>1&&!air(block(add(start,{0,4,0})))){
     while(start[1]!=goal[1]){P v=std::abs(goal[0]-start[0])>=std::abs(goal[2]-start[2])?P{goal[0]>=start[0]?1:-1,0,0}:P{0,0,goal[2]>=start[2]?1:-1};staircase(goal[1]>start[1],std::min(2,std::abs(goal[1]-start[1])),v);start=point(status()["pos"]);recorded.push_back(start);}
   }
   while(start!=goal){
+    if(manualWalk&&std::hypot(double(goal[0]-start[0]),double(goal[2]-start[2]))<=24){
+      goal=resolveWalkLanding(goal);
+      safeStand(goal);
+      manualWalk=false;
+      if(start==goal)break;
+    }
     const P segmentStart=start;
     double dis=distance(start,goal);P wanted;
     for(int i=0;i<3;i++)wanted[i]=(int)std::lround(start[i]+(goal[i]-start[i])*std::min(1.0,9.0/dis));
@@ -231,7 +246,10 @@ void Engine::navigate(P goal,bool construct){
     if(start==segmentStart&&!moved)throw Failure("no_progress","路径施工没有实际位移");
     if(distance(recorded.back(),start)>=5||start==goal)recorded.push_back(start);
   }
-  J route=J::array();for(auto p:recorded)route.push_back(jp(p));state["routes"][dimension+":"+jp(recorded.front()).dump()+"=>"+jp(goal).dump()]={{"points",route},{"dimension",dimension},{"verifiedAt",wallms()}};save();
+  if(!manualPortalLanding){
+    J route=J::array();for(auto p:recorded)route.push_back(jp(p));state["routes"][dimension+":"+jp(recorded.front()).dump()+"=>"+jp(goal).dump()]={{"points",route},{"dimension",dimension},{"verifiedAt",wallms()}};save();
+  }
+  return goal;
 }
 void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget,std::optional<int> targetY,bool reuse){
   if(std::abs(v[0])+std::abs(v[2])!=1||v[1]!=0||steps<1||steps>64)throw Failure("bad_args","阶梯需水平轴方向与1到64级数量");

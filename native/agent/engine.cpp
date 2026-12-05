@@ -77,7 +77,8 @@ bool Engine::stand(P p){
   observe({floor,p,head});
   const auto below=block(floor);
   if(groundWoodHarvest&&(ends(name(below),"_log")||ends(name(below),"_leaves")))return false;
-  return support(below)&&passable(block(p))&&passable(block(head));
+  const auto clear=[&](const J& b){return passable(b)||(manualPortalLanding==p&&name(b)=="nether_portal");};
+  return support(below)&&clear(block(p))&&clear(block(head));
 }
 void Engine::safeStand(P p){if(!stand(p))throw Failure("unsafe_navigation","落脚点必须有实体支撑及两格净空",{{"pos",jp(p)}});}
 int Engine::count(const J& inv,const std::string& item){int n=0;std::set<int> slots;for(auto& a:inv.value("items",J::array())){if(name(a)==item){int slot=a.value("slot",-1);if(slot<0||slots.insert(slot).second)n+=a.value("count",1);}}for(auto key:{"held","offhand"})if(inv.contains(key)&&inv[key].is_object()&&name(inv[key])==item){int slot=inv[key].value("slot",-1);if(slot>=0&&slots.insert(slot).second)n+=inv[key].value("count",1);}return n;}

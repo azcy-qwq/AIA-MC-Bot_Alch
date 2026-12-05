@@ -135,6 +135,52 @@ for (const reached of [true,false]) test("spectator walk beside a temporary tabl
   } finally {bridge.close();await rm(dir,{recursive:true,force:true});}
 });
 
+for (const scenario of [
+  { label: "portal interior", y: 64 },
+  { label: "upper portal cell", y: 66 },
+  { label: "distant upper portal cell", y: 66, x: 32 },
+  { label: "solid at head height", y: 64, head: "obsidian", rejected: true },
+  { label: "unsupported portal", y: 64, floor: "air", rejected: true },
+  { label: "air above portal", y: 67, rejected: true }
+]) test("spectator walk to " + scenario.label, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-walk-portal-"));
+  const x = scenario.x ?? 3;
+  let pos = [.5, 64, .5];
+  const moves = [];
+  const api = { async request(url, {body}) {
+    if (url === "/status") return {result: {username:"Alch", alive:true, ready:true, dimension:"overworld", pos}};
+    if (url === "/get_block") {
+      const [bx, y, bz] = body.pos;
+      let name = y < 64 ? "stone" : "air";
+      if (bx === x && bz === 0) {
+        if (y === 63) name = scenario.floor ?? "obsidian";
+        if (y >= 64 && y <= 66) name = y === 65 ? scenario.head ?? "nether_portal" : "nether_portal";
+      }
+      return {result: {name}};
+    }
+    if (url === "/move_to") {
+      pos = [body.x, body.y, body.z];
+      moves.push(pos);
+      return {result: {pos}};
+    }
+    throw new Error("unexpected " + url);
+  }};
+  const bridge = new NativeBridge({api, stateFile:path.join(dir, "state.json"), executable:process.env.NATIVE_TEST_EXE});
+  try {
+    const outcome = await bridge.run("move_to", {spectatorOperation:"walk", dimension:"overworld", target:[x,scenario.y,0]}).promise;
+    if (scenario.rejected) {
+      assert.equal(outcome.result.code, "unsafe_navigation");
+      assert.deepEqual(moves, []);
+    } else {
+      assert.deepEqual(outcome.result, {reached:true, pos:[x,64,0]});
+      assert.deepEqual(moves.at(-1), [x+.5,64,.5]);
+      assert.ok(x < 10 || moves.length > 1);
+      assert.ok(!Object.hasOwn(outcome.state.traversedCells ?? {}, "overworld:" + JSON.stringify([x,64,0])));
+      assert.deepEqual(Object.keys(outcome.state.routes ?? {}), []);
+    }
+  } finally { bridge.close(); await rm(dir, {recursive:true,force:true}); }
+});
+
 test("mine_vein probes six faces and clears a connected same-type vein after reaching its target", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-ore-vein-"));
   const stateFile = path.join(dir, "state.json");
