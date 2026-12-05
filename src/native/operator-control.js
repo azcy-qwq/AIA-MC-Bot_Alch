@@ -3,7 +3,7 @@ import { normalizeStrategicPlan } from "../strategy/strategic-engine.js";
 
 export function spectatorOrder(input, status) {
   const { operation, target, dimension, block } = input;
-  const labels = { dig: "挖指定方块", vein: "挖指定矿脉", walk: "走到目标", tunnel: "开路到目标" };
+  const labels = { dig: "挖指定方块", vein: "挖指定矿脉", walk: "走到目标", tunnel: "开路到目标", place: "放置一个方块" };
   if (!Object.hasOwn(labels, operation) || !Array.isArray(target) || target.length !== 3 ||
       !target.every(Number.isSafeInteger) || Math.abs(target[0]) > 30000000 || Math.abs(target[2]) > 30000000 ||
       target[1] < -64 || target[1] > 319) throw new Error("目标动作或坐标无效");
@@ -12,8 +12,12 @@ export function spectatorOrder(input, status) {
   const mining = operation === "dig" || operation === "vein";
   if (mining && (typeof block !== "string" || !/^[a-z0-9_]+$/.test(block) || (operation === "vein" && !block.endsWith("_ore"))))
     throw new Error("目标方块与挖掘指令不符");
-  const type = mining ? "mine_vein" : "move_to";
+  if (operation === "place" && input.item !== undefined &&
+      (typeof input.item !== "string" || !/^[a-z0-9_]+$/.test(input.item)))
+    throw new Error("放置材料需要使用方块物品 ID");
+  const type = mining ? "mine_vein" : operation === "place" ? "place" : "move_to";
   const params = { target, spectatorOperation: operation, dimension, ...(mining ? { block } : {}) };
+  if (operation === "place" && input.item) params.item = input.item;
   const title = labels[operation] + " (" + target.join(", ") + ")";
   const plan = normalizeNativePlan({ rationale: title, tasks: [{ title, actions: [{ type, params }] }] });
   return { reply: "已派发给 Alch：" + title, plan };

@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
@@ -46,6 +47,7 @@ public final class SpectatorCommands {
     private static final List<Binding> BINDINGS = List.of(
             new Binding("dig", GLFW.GLFW_KEY_F7), new Binding("vein", GLFW.GLFW_KEY_F8),
             new Binding("walk", GLFW.GLFW_KEY_F9), new Binding("tunnel", GLFW.GLFW_KEY_F10),
+            new Binding("place", GLFW.GLFW_KEY_INSERT),
             new Binding("selection", GLFW.GLFW_KEY_F12), new Binding("release", GLFW.GLFW_KEY_END));
     private static final List<String> SELECTIONS = List.of("look", "here", "below");
     private static int selected;
@@ -78,10 +80,15 @@ public final class SpectatorCommands {
     @SubscribeEvent
     public static void register(RegisterClientCommandsEvent event) {
         var root = Commands.literal("alch");
-        for (String operation : new String[]{"dig", "vein", "walk", "tunnel"}) {
+        for (String operation : new String[]{"dig", "vein", "walk", "tunnel", "place"}) {
             var action = Commands.literal(operation);
             for (String selection : new String[]{"look", "here", "below"}) {
-                action.then(Commands.literal(selection).executes(ctx -> order(operation, selection, false)));
+                var source = Commands.literal(selection).executes(ctx -> order(operation, selection, false));
+                if (operation.equals("place")) {
+                    source.then(Commands.argument("item", StringArgumentType.word()).executes(ctx ->
+                            order(operation, selection, false, StringArgumentType.getString(ctx, "item"))));
+                }
+                action.then(source);
             }
             root.then(action);
         }
@@ -90,6 +97,10 @@ public final class SpectatorCommands {
     }
 
     private static int order(String operation, String selection, boolean confirm) {
+        return order(operation, selection, confirm, null);
+    }
+
+    private static int order(String operation, String selection, boolean confirm, String item) {
         Minecraft client = Minecraft.getInstance();
         if (client == null) return 0;
         var player = client.player;
@@ -109,7 +120,8 @@ public final class SpectatorCommands {
                 var ray = player.pick(128, 1.0F, false);
                 if (!(ray instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK)
                     return say("准星 128 格内没有指中方块");
-                target = operation.equals("walk") ? hit.getBlockPos().relative(hit.getDirection()) : hit.getBlockPos();
+                target = operation.equals("walk") || operation.equals("place")
+                        ? hit.getBlockPos().relative(hit.getDirection()) : hit.getBlockPos();
             }
             if (!client.level.hasChunkAt(target)) return say("目标区块尚未加载");
             var state = client.level.getBlockState(target);
@@ -121,9 +133,14 @@ public final class SpectatorCommands {
             body.addProperty("mode", "spectator");
             body.addProperty("operation", operation);
             body.addProperty("dimension", client.level.dimension().identifier().toString().replaceFirst("^minecraft:", ""));
-            body.addProperty("block", block);
+            if (operation.equals("place")) {
+                if (item != null) body.addProperty("item", item);
+            } else body.addProperty("block", block);
             body.add("target", pos);
-            summary = Component.translatable("alch.target", Component.translatable("alch.selection." + selection),
+            summary = operation.equals("place")
+                    ? Component.translatable("alch.place.target", Component.translatable("alch.selection." + selection),
+                            level.dimension().identifier().toString(), target.toShortString())
+                    : Component.translatable("alch.target", Component.translatable("alch.selection." + selection),
                     level.dimension().identifier().toString(), target.toShortString(), state.getBlock().getName());
         }
         if (confirm) {

@@ -88,6 +88,29 @@ for (const error of [null, "out_of_reach"]) test("spectator overhead click submi
   } finally { bridge.close();await rm(dir,{recursive:true,force:true}); }
 });
 
+test("spectator placement uses the selected cell and one placement request", async () => {
+  const { spectatorOrder } = await import("../src/native/operator-control.js");
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-place-"));
+  const status = {username:"Alch", dimension:"overworld", alive:true, ready:true, pos:[0,64,0]};
+  const target = [1,64,0], placements = [];
+  const api = {async request(url, {body}) {
+    if (url === "/status") return {result:status};
+    if (url === "/inventory") return {result:{items:[{name:"cobbled_deepslate",count:2}]}};
+    if (url === "/place") { placements.push(body); return {result:{placed:body.item,pos:body.pos}}; }
+    throw new Error("unexpected " + url);
+  }};
+  const bridge = new NativeBridge({api, executable:process.env.NATIVE_TEST_EXE, stateFile:path.join(dir,"state.json")});
+  try {
+    for (const item of [undefined, "torch"]) {
+      const {plan} = spectatorOrder({operation:"place",target,dimension:"overworld",item},status);
+      const [action] = plan.tasks[0].actions;
+      await bridge.run(action.type,action.params).promise;
+      await assert.rejects(bridge.run(action.type,{...action.params,dimension:"the_nether"}).promise,{code:"dimension_mismatch"});
+    }
+    assert.deepEqual(placements,[{pos:target,item:"cobbled_deepslate"},{pos:target,item:"torch"}]);
+  } finally { bridge.close(); await rm(dir,{recursive:true,force:true}); }
+});
+
 for (const reached of [true,false]) test("spectator walk beside a temporary table verifies its landing: " + reached, async () => {
   const dir=await mkdtemp(path.join(os.tmpdir(),"mc-walk-table-"));
   const stateFile=path.join(dir,"state.json"), target=[3,64,0], origin=[.5,64,.5];

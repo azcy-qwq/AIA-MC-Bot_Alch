@@ -530,6 +530,14 @@ J Engine::run(std::string job,const J& p){
     if(message[first]=='/')throw Failure("bad_args","聊天不能以斜线命令开头");
     auto sent=api("chat",{{"message",message}});progress("chat_sent",{{"characters",message.size()}});return sent.value("result",sent);
   }
+  if(job=="place"&&p.value("spectatorOperation",std::string())=="place"){
+    const auto live=status(false);
+    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
+      throw Failure("dimension_mismatch","Alch 与放置目标不在同一维度");
+    auto item=p.value("item",std::string());
+    if(item.empty())item=filler();
+    return api("place",{{"item",item},{"pos",jp(point(p.at("target")))}});
+  }
   if(job=="mine_vein"&&p.value("spectatorOperation",std::string())=="dig"){
     const P target=point(p.at("target"));
     auto receipt=api("dig",{{"pos",jp(target)},{"collect",false},{"in_place",true}});

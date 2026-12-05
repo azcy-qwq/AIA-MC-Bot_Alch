@@ -1,6 +1,8 @@
 {
   "key.category.humantrace.spectator": "Alch spectator controls",
   "key.humantrace.dig": "Mine block",
+  "key.humantrace.place": "Quick place one block",
+  "alch.place.target": "%s  |  %s\nPlace at  %s\nMaterial  A scaffolding block from Alch's inventory",
   "key.humantrace.vein": "Mine vein",
   "key.humantrace.walk": "Walk to target",
   "key.humantrace.tunnel": "Tunnel to target",
