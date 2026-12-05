@@ -7,6 +7,7 @@
   "alch.place.target": "%s  |  %s\n放置坐标  %s\n材料  Alch 背包中的常用垫块",
   "key.humantrace.vein": "采矿脉",
   "key.humantrace.walk": "走到目标",
+  "key.humantrace.bridge": "水平搭路到目标（与 Alch 脚部同高）",
   "key.humantrace.tunnel": "开路到目标",
   "key.humantrace.selection": "切换目标来源",
   "key.humantrace.release": "交回自动控制",

@@ -530,6 +530,12 @@ J Engine::run(std::string job,const J& p){
     if(message[first]=='/')throw Failure("bad_args","聊天不能以斜线命令开头");
     auto sent=api("chat",{{"message",message}});progress("chat_sent",{{"characters",message.size()}});return sent.value("result",sent);
   }
+  if(job=="bridge_to"&&(p.value("spectatorOperation",std::string())=="bridge"||p.value("guarded",false))){
+    const auto live=status(false);
+    if(p.contains("spectatorOperation")&&(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension")))
+      throw Failure("dimension_mismatch","Alch 与搭路目标不在同一维度");
+    return guardedBridge(point(p.at("target")),live,p.value("material",std::string()));
+  }
   if(job=="place"&&p.value("spectatorOperation",std::string())=="place"){
     const auto live=status(false);
     if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))

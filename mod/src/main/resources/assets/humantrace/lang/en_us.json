@@ -7,6 +7,7 @@
   "alch.place.target": "%s  |  %s\nPlace at  %s\nMaterial  A scaffolding block from Alch's inventory",
   "key.humantrace.vein": "Mine vein",
   "key.humantrace.walk": "Walk to target",
+  "key.humantrace.bridge": "Bridge to target (level with Alch)",
   "key.humantrace.tunnel": "Tunnel to target",
   "key.humantrace.selection": "Cycle target source",
   "key.humantrace.release": "Release control",

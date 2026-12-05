@@ -91,6 +91,7 @@ class Engine {
   bool groundWoodHarvest=false;
   std::optional<P> manualPortalLanding;
   P resolveWalkLanding(P target);
+  J guardedBridge(P goal,const J& live,const std::string& material);
   int sequence=0; std::string stateFile; J state; std::string dimension; std::map<P,J> cache;
   long long began=clockms(); int operations=0; int blocksDug=0; int inventoryCleanupAt=-32, toolMaintenanceAt=-32; std::string lastOp, preferredTool; J lastParams; bool rescue=false; bool digCompatibilityAttempted=false; bool sweepingOres=false;
  public:

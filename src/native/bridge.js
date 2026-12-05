@@ -87,6 +87,9 @@ export class NativeBridge {
         let stopError; try { await this.api.stop(); } catch (error) { stopError = error; }
         controller.abort(); await Promise.allSettled([...inflight]); await promise.catch(() => {});
         if (stopError) throw stopError;
+        // /stop replays persistent posture. Release the bridge's stance before yielding control.
+        if (job === "bridge_to" && (params.spectatorOperation === "bridge" || params.guarded === true))
+          await this.request("posture", {}, new AbortController().signal);
       })()
     };
   }

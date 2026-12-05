@@ -58,6 +58,7 @@ public final class SpectatorCommands {
     private static final List<Binding> BINDINGS = List.of(
             new Binding("dig", GLFW.GLFW_KEY_F7), new Binding("vein", GLFW.GLFW_KEY_F8),
             new Binding("walk", GLFW.GLFW_KEY_F9), new Binding("tunnel", GLFW.GLFW_KEY_F10),
+            new Binding("bridge", GLFW.GLFW_KEY_B),
             new Binding("place", GLFW.GLFW_KEY_INSERT),
             new Binding("place_exact", GLFW.GLFW_KEY_HOME),
             new Binding("selection", GLFW.GLFW_KEY_F12), new Binding("release", GLFW.GLFW_KEY_END));
@@ -93,7 +94,7 @@ public final class SpectatorCommands {
     @SubscribeEvent
     public static void register(RegisterClientCommandsEvent event) {
         var root = Commands.literal("alch");
-        for (String operation : new String[]{"dig", "vein", "walk", "tunnel", "place"}) {
+        for (String operation : new String[]{"dig", "vein", "walk", "tunnel", "bridge", "place"}) {
             var action = Commands.literal(operation);
             for (String selection : new String[]{"look", "here", "below"}) {
                 var source = Commands.literal(selection).executes(ctx -> order(operation, selection, false));
@@ -147,7 +148,8 @@ public final class SpectatorCommands {
                 if (!(ray instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK)
                     return say("准星 128 格内没有指中方块");
                 target = hit.getBlockPos();
-                if (placing || (walking && !level.getBlockState(target).is(Blocks.NETHER_PORTAL)))
+                if (operation.equals("bridge")) target = target.above();
+                else if (placing || (walking && !level.getBlockState(target).is(Blocks.NETHER_PORTAL)))
                     target = target.relative(hit.getDirection());
             }
             if (!client.level.hasChunkAt(target)) return say("目标区块尚未加载");
