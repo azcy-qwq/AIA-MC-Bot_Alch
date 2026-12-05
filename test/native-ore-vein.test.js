@@ -9,7 +9,8 @@ for (const { label, target, gap } of [
   { label: "directly underfoot", target: [0, 63, 0] },
   { label: "exposed beside the floor", target: [0, 63, 1] },
   { label: "above a gap", target: [0, 63, 0], gap: true }
-]) test("spectator mines ore " + label, async () => {
+]) for (const operation of ["vein", "dig"]) test("spectator " + operation + " " + label, async () => {
+  const block = operation === "dig" ? "cobblestone" : "deepslate_diamond_ore";
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-floor-ore-"));
   let pos = [.5, 64, .5], mined = false;
   const moves = [];
@@ -22,7 +23,7 @@ for (const { label, target, gap } of [
       const [x, y, z] = body.pos;
       let name = y < 64 ? "deepslate" : "air";
       if (gap && x === 0 && z === 0 && y < 63) name = "air";
-      if (String(body.pos) === String(target)) name = mined ? "air" : "deepslate_diamond_ore";
+      if (String(body.pos) === String(target)) name = mined ? "air" : block;
       result = { name, diggable: true };
     } else if (url === "/move_to") {
       pos = [body.x, body.y, body.z];
@@ -31,7 +32,7 @@ for (const { label, target, gap } of [
     } else if (url === "/dig") {
       assert.deepEqual(body.pos, target);
       assert.equal(mined, false);
-      assert.equal(body.collect, false);
+      assert.equal(body.collect, operation === "dig");
       assert.equal(moves.length, gap ? 1 : 0);
       if (gap) assert.notDeepEqual(pos.map(Math.floor), [0, 64, 0]);
       mined = true;
@@ -41,7 +42,7 @@ for (const { label, target, gap } of [
   } };
   const bridge = new NativeBridge({ api, stateFile: path.join(dir, "state.json"), executable: process.env.NATIVE_TEST_EXE });
   try {
-    const outcome = await bridge.run("mine_vein", { spectatorOperation: "vein", dimension: "overworld", target, block: "deepslate_diamond_ore" }).promise;
+    const outcome = await bridge.run("mine_vein", { spectatorOperation: operation, dimension: "overworld", target, block }).promise;
     assert.equal(outcome.result.mined, 1);
   } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 });

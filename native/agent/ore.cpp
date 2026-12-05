@@ -19,6 +19,28 @@ void Engine::recoverOreScaffold(){
   }
   scaffold["active"]=false;scaffold["status"]="recovered";save();
 }
+std::optional<P> Engine::floorHarvestStand(P target,const J& current){
+  const P feet=point(current.at("pos"));
+  if(target[1]!=feet[1]-1||!current.value("on_ground",true))return std::nullopt;
+  const int offset=std::abs(target[0]-feet[0])+std::abs(target[2]-feet[2]);
+  if(offset==1){
+    const P top=add(target,{0,1,0}),head=add(top,{0,1,0});
+    observe({top,head},true);
+    if(air(block(top))&&air(block(head)))return feet;
+  }
+  if(offset!=0)return std::nullopt;
+  const auto below=block(add(target,{0,-1,0}),true);
+  if(support(below)&&!falling(below)&&(terrain(below)||name(below)=="bedrock"))return feet;
+  for(P side:dirs){
+    const P ledge=add(feet,side);
+    if(!stand(ledge))continue;
+    rawMove(ledge,true,feet);
+    const auto settled=status();
+    if(point(settled.at("pos"))==ledge&&settled.value("on_ground",true))return ledge;
+    break;
+  }
+  return std::nullopt;
+}
 bool Engine::harvestOre(P ore){
   // Exposure is not line of sight. Nearby air may lie on the far side of the
   // ore, while approach() accepts a close but occluded position.
@@ -45,33 +67,8 @@ bool Engine::harvestOre(P ore){
       const auto current=firstAttempt?first:status();
       firstAttempt=false;
       const auto pos=current.at("pos");
-      P standAt=point(pos);
-      bool floorCut=false;
-      if(!triedFloor&&!scaffold&&current.value("on_ground",true)&&ore[1]==standAt[1]-1){
-        const int offset=std::abs(ore[0]-standAt[0])+std::abs(ore[2]-standAt[2]);
-        if(offset==0){
-          const auto below=block(add(ore,{0,-1,0}),true);
-          const auto landing=name(below);
-          floorCut=support(below)&&!falling(below)&&
-            (terrain(below)||landing=="bedrock"||landing=="cobbled_deepslate");
-          if(!floorCut){
-            // Leave the support intact until both feet are on a neighboring ledge.
-            for(P side:dirs){
-              const P ledge=add(standAt,side);
-              if(!stand(ledge))continue;
-              rawMove(ledge,true,standAt);
-              auto settled=status();
-              standAt=point(settled.at("pos"));
-              floorCut=standAt==ledge&&settled.value("on_ground",true);
-              break;
-            }
-          }
-        }else if(offset==1){
-          const P top=add(ore,{0,1,0}),aboveTop=add(top,{0,1,0});
-          observe({top,aboveTop},true);
-          floorCut=air(block(top))&&air(block(aboveTop));
-        }
-      }
+      auto floorCut=triedFloor||scaffold?std::nullopt:floorHarvestStand(ore,current);
+      const P standAt=floorCut.value_or(point(pos));
       bool overhead=false;
       if(!triedOverhead&&standAt[0]==ore[0]&&standAt[2]==ore[2]&&ore[1]>=standAt[1]+2){
         const double eyeY=pos[1].get<double>()+current.value("eye_height",1.62);

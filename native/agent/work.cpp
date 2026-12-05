@@ -443,9 +443,10 @@ J Engine::run(std::string job,const J& p){
     const auto expected=p.at("block").get<std::string>();
     if(op=="dig"){
       if(name(block(target,true))!=expected)throw Failure("target_changed","目标方块已经变化",{{"pos",jp(target)}});
-      if(distance(point(live["pos"]),target)>6)approach(target,false,false,true);
+      const bool distant=distance(point(live["pos"]),target)>6;
+      if(distant)approach(target,false,false,true);
       if(ends(expected,"_ore")){harvestOre(target);return {{"mined",1},{"pos",jp(target)}};}
-      approachHarvest(target);
+      if(!floorHarvestStand(target,distant?status():live))approachHarvest(target);
       if(name(block(target,true))!=expected)throw Failure("target_changed","接近后方块已变化");
       tool(ends(expected,"_log")||ends(expected,"_stem"),expected);
       dig(target,true,false,false);return {{"mined",1},{"pos",jp(target)}};

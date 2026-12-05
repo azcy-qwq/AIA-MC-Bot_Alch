@@ -106,6 +106,7 @@ class Engine {
   bool exploringCave=false;
   void exploreMiningCave(P checkpoint,J& detour,std::string source);
   bool harvestOre(P p);
+  std::optional<P> floorHarvestStand(P target,const J& current);
   void recoverOreScaffold();
   void illuminate(P feet,P heading=P{0,0,0});
   std::optional<P> trialChamberMarker(P feet);
