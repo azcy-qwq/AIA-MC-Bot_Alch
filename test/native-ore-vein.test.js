@@ -47,6 +47,31 @@ for (const { label, target, gap } of [
   } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("spectator vein checks overlapping diagonals once and still collects both ores", async t => {
+  const dir=await mkdtemp(path.join(os.tmpdir(),"mc-connected-vein-"));
+  const seed=[0,63,0], next=[1,64,0], pick={name:"iron_pickaxe",slot:36,count:1};
+  const ores=new Set([seed.join(","),next.join(",")]), cuts=[], probes=[];
+  const api={async request(url,{body={}}){
+    const key=body.pos?.join(",");
+    if(url==="/status")return {result:{username:"Alch",alive:true,ready:true,on_ground:true,pos:[.5,64,.5],dimension:"overworld"}};
+    if(url==="/inventory")return {result:{items:[pick,{name:"diamond",count:cuts.length}],held:pick}};
+    if(url==="/get_block"){
+      probes.push(key);
+      return {result:{name:ores.has(key)?"diamond_ore":cuts.includes(key)||body.pos[1]>=64?"air":"stone",diggable:true}};
+    }
+    if(url==="/dig"){assert.ok(ores.delete(key));cuts.push(key);return {result:{dug:"diamond_ore"}};}
+    throw new Error("unexpected "+url);
+  }};
+  const bridge=new NativeBridge({api,executable:process.env.NATIVE_TEST_EXE,stateFile:path.join(dir,"state.json")});
+  try {
+    const out=await bridge.run("mine_vein",{spectatorOperation:"vein",dimension:"overworld",target:seed,block:"diamond_ore"}).promise;
+    assert.equal(out.result.mined,2);
+    assert.deepEqual(cuts,[seed.join(","),next.join(",")]);
+    t.diagnostic(probes.length+" block reads for two ores");
+    assert.equal(probes.filter(p=>p==="0,64,1").length,1);
+  } finally {bridge.close();await rm(dir,{recursive:true,force:true});}
+});
+
 for (const error of [null, "out_of_reach"]) test("spectator overhead click submits one in-place dig: " + (error || "accepted"), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-single-cut-"));
   const target = [0,69,0], calls = [];

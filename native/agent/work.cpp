@@ -601,13 +601,23 @@ J Engine::run(std::string job,const J& p){
     std::set<P> blocked;
     J failures=J::object();
     P feet=point(live["pos"]);
+    std::set<P> inspected;
     auto discover=[&](P q){
       std::vector<P> neighbors;
       for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)for(int z=-1;z<=1;z++){
-        P n=add(q,{x,y,z});if(!seen.count(n))neighbors.push_back(n);
+        P n=add(q,{x,y,z});
+        // Removing q exposes its six faces. Recheck those even if an
+        // earlier cut already inspected the overlapping diagonal shell.
+        if(!seen.count(n)&&(!inspected.count(n)||std::abs(x)+std::abs(y)+std::abs(z)==1))
+          neighbors.push_back(n);
       }
       observe(neighbors,true);
-      for(P n:neighbors)if(family(name(block(n)))==family(expected)){pending.insert(n);seen.insert(n);}
+      for(P n:neighbors){
+        const auto type=name(block(n));
+        if(type.empty()||type=="void_air")continue;
+        inspected.insert(n);
+        if(family(type)==family(expected)){pending.insert(n);seen.insert(n);}
+      }
     };
     while(!pending.empty()){
       std::optional<P> closest;
@@ -620,22 +630,24 @@ J Engine::run(std::string job,const J& p){
         if(air(cell))discover(q);
         pending.erase(q);checkpoint();continue;
       }
-      // Discover before cutting so a cancelled action can resume after its seed disappears.
-      discover(q);
-      checkpoint();
+      // q stays in the saved pending set until its neighbors are recorded.
+      // On interruption the air-cell branch above resumes discovery at q.
       try{
         if(distance(feet,q)>6)approach(q,false,false,true);
         harvestOre(q);
       }catch(const Failure& e){
         if(!recoverable(e))throw;
         recoverOreScaffold();
+        discover(q);
+        checkpoint();
         blocked.insert(q);failures[jp(q).dump()]=e.code;
         progress("vein_block_deferred",{{"pos",jp(q)},{"reason",e.code},{"remaining",pending.size()}});
         feet=point(status()["pos"]);continue;
       }
       discover(q);
       ++mined;pending.erase(q);blocked.clear();failures=J::object();checkpoint();
-      feet=point(status()["pos"]);progress("vein_harvested",{{"pos",jp(q)},{"mined",mined},{"remaining",pending.size()}});
+      if(!pending.empty())feet=point(status()["pos"]);
+      progress("vein_harvested",{{"pos",jp(q)},{"mined",mined},{"remaining",pending.size()}});
     }
     state.erase("spectatorVein");save();
     return {{"mined",mined},{"pos",jp(target)}};
