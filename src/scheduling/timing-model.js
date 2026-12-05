@@ -36,7 +36,7 @@ export function plannedWork(action, snapshot = {}, nativeState = {}) {
   }
   if (type === "fishbone_mine") {
     const lane = nativeState.fishboneRoutes?.[`fishbone:${p.laneId || p.anchor || "1"}`];
-    const length = lane?.length ?? p.length ?? 512, branch = lane?.branchLength ?? p.branchLength ?? 8, every = lane?.branchEvery ?? p.branchEvery ?? 3;
+    const length = lane?.length ?? p.length ?? 512, branch = lane?.branchLength ?? p.branchLength ?? 12, every = lane?.branchEvery ?? p.branchEvery ?? 3;
     const total = length + 2 * Math.floor(length / every) * branch;
     const completed = (lane?.mainStep || 0) + (lane?.branches || []).reduce((n, b) => n + (distance(b.hub, b.end) || 0), 0);
     return Math.max(0, total - completed);

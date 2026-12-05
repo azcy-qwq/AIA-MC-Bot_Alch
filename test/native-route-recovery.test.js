@@ -247,6 +247,21 @@ test("resuming branches keeps the saved hub and sign instead of replaying alread
   },{anchors:{},routes:{},workareas:[],fishboneRoutes:{"fishbone:resume":lane}});
 });
 
+test("an active competition branch resumes past the old eight-block limit",async()=>{
+  const hub=[3,64,0], tip=[3,64,7];
+  const lane={laneId:"1",dimension:"overworld",origin:[0,64,0],end:hub,direction:[1,0,0],
+    mainStep:3,length:512,mainFinished:true,branchEvery:3,branchLength:8,branchHub:3,
+    branchSign:1,branchStep:7,lastPos:tip,phase:"branches",branches:[{hub,end:tip,sign:1}]};
+  await scenario(([x,y,z])=>y>=64&&y<=65&&((z===0&&x>=0&&x<=3)||(x===3&&z>=0&&z<=7))?"air":"stone",async(bridge,world)=>{
+    world.pos=[3.5,64,7.5];
+    const out=await bridge.run("fishbone_mine",{laneId:"1"}).promise;
+    assert.equal(out.result.stopReason,"lane_complete");
+    assert.deepEqual(out.result.route.branches[0].end,[3,64,12]);
+    assert.equal(out.result.route.branchLength,12);
+    assert.deepEqual([...world.dug].filter(k=>k.split(",")[1]==="64"),[8,9,10,11,12].map(z=>"3,64,"+z));
+  },{anchors:{},routes:{},workareas:[],fishboneRoutes:{"fishbone:1":lane}});
+});
+
 test("long fishbone opens branches after a recorded 32-cell stretch before extending its trunk",async()=>{
   await scenario(([x,y,z])=>x===0&&z===0&&y>=64?"air":"stone",async(bridge,world)=>{
     const out=await bridge.run("fishbone_mine",{laneId:"stretches",direction:"x",length:34,branchEvery:10,branchLength:1}).promise;

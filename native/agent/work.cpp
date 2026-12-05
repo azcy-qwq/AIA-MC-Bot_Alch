@@ -187,7 +187,7 @@ J Engine::fishbone(const J& p){
   const bool avoidCaves=p.value("avoidCaves",true)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
-  P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",8),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
+  P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",12),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
   for(auto it=state["fishboneRoutes"].begin();it!=state["fishboneRoutes"].end();++it){
     const auto& route=it.value();
     if(!route.is_object()||route.value("dimension",dimension)!=dimension)continue;
@@ -223,6 +223,13 @@ J Engine::fishbone(const J& p){
   const auto previousDetour=same?saved.value("caveDetour",J()):J();
   const bool resumingCave=previousDetour.is_object()&&previousDetour.value("active",false);
   if(!same){saved={{"laneId",lane},{"dimension",dimension},{"origin",jp(origin)},{"end",jp(origin)},{"direction",jp(v)},{"length",length},{"branchLength",branch},{"branchEvery",every},{"phase","main"},{"mainStep",0},{"branchHub",every},{"branchSign",0},{"branchStep",0},{"branches",J::array()}};save();}
+  if(!saved.contains("layoutVersion")){
+    if(same&&lane=="1"&&saved.value("length",0)==512&&saved.value("branchEvery",0)==3&&
+       saved.value("branchLength",0)==8&&saved.value("phase",std::string())!="complete")
+      saved["branchLength"]=branch;
+    saved["layoutVersion"]=2;
+    save();
+  }
   if(resumingCave&&!terminated())exploreMiningCave(point(previousDetour["checkpoint"]),saved["caveDetour"],label);
   if(!terminated()&&saved.value("mainStep",0)==0&&!saved.value("mainFinished",false)&&saved.value("branches",J::array()).empty()){
     auto entryWorks=[&](P start,P d){
