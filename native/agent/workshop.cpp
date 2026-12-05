@@ -17,6 +17,13 @@ J Engine::recipes(std::string item,int requested,const J& inv){
     out=item=="stick"?4:item=="ladder"?3:item=="bowl"?4:1;table=item!="stick"&&item!="crafting_table";int need=item=="stick"?2:item=="crafting_table"?4:item=="chest"?8:item=="shield"?6:3;
     if(item=="ladder")recipe({{"stick",7}});else {int batches=(requested+out-1)/out;J needs=plankNeeds(need*batches);if(item=="shield")needs["iron_ingot"]=batches;recipe(needs);needsTotal=true;}
   }
+  else if(ends(item,"_bed")){
+    static const std::set<std::string> colors={"white","orange","magenta","light_blue","yellow","lime","pink","gray","light_gray","cyan","purple","blue","brown","green","red","black"};
+    const auto color=item.substr(0,item.size()-4);
+    if(!colors.count(color))throw Failure("unsupported_recipe","未知的床颜色");
+    auto needs=plankNeeds(3*requested);
+    needs[color+"_wool"]=3*requested;recipe(needs);needsTotal=true;
+  }
   else if(item=="furnace"){recipe({{"cobblestone",8}});recipe({{"cobbled_deepslate",8}});}
   else if(item=="torch"){out=4;table=false;recipe({{"coal",1},{"stick",1}});recipe({{"charcoal",1},{"stick",1}});}
   else if(item=="bucket")recipe({{"iron_ingot",3}});
