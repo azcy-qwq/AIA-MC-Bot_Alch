@@ -31,6 +31,7 @@
 
     <nav class="tabs" aria-label="调试视图">
       <button class="tab active" data-tab="flow">运行流程</button>
+      <button class="tab" data-tab="operator">人工控制</button>
       <button class="tab" data-tab="strategy">Strategy 决策</button>
       <button class="tab" data-tab="environment">周围环境</button>
       <button class="tab" data-tab="calls">调用记录 <span id="calls-count">0</span></button>
@@ -70,6 +71,16 @@
       </div>
     </section>
 
+    <section class="view" id="view-operator">
+      <div class="section-head"><div><h1>人工控制</h1><p>询问可查看当前局势。接管会替换普通工作队列，直到交回自动分发。Tac 继续处理紧急情况。</p></div><span class="tag" id="operator-mode">等待运行时</span></div>
+      <article class="panel">
+        <label for="operator-text">给 DeepSeek 的指令</label>
+        <div class="hint-form"><textarea id="operator-text" rows="4" maxlength="4000" placeholder="例如：将当前战略改为准备铁套，先检查背包，完成后等我指令。"></textarea></div>
+        <p><button type="button" class="control-button" data-operator="ask">询问 DeepSeek</button> <button type="button" class="start-button" data-operator="control">接管并执行</button> <button type="button" class="quiet-button" data-operator="release">交回自动</button></p>
+        <pre class="reflection-document" id="operator-output" role="status" aria-live="polite">等待指令</pre>
+      </article>
+    </section>
+
     <section class="view" id="view-strategy">
       <div class="section-head"><div><h1>Strategy / Distribution</h1><p>Strategy 维护长期路线，Distribution 根据当前环境分发短期 Action</p></div><span class="tag" id="plan-age">尚无计划</span></div>
       <article class="panel compact-panel"><div class="panel-head"><h2>Strategy 长期战略</h2><span class="tag" id="strategic-age">尚无战略</span></div><p class="rationale" id="strategic-mission">等待 Strategy 生成长期路线。</p><div class="task-list" id="strategic-objectives"><div class="empty">长期目标生成后显示</div></div></article>
@@ -104,12 +115,12 @@
     <form method="dialog" class="control-card" id="control-form">
       <div class="control-head"><div><h2>Agent 运行控制</h2><p>凭据只发送给本机调试服务，不会显示在日志或环境面板中。</p></div><button type="button" class="close-button" id="close-control" aria-label="关闭">×</button></div>
       <div class="form-grid">
-        <label>赛事 API 地址<input id="api-base-url" value="http://127.0.0.1:18900/api/v1" autocomplete="url"></label>
+        <label>赛事 API 地址<input id="api-base-url" placeholder="留空沿用当前比赛接口" autocomplete="url"></label>
         <label>皮肤站用户名<input id="mc-username" autocomplete="username"></label>
         <label>皮肤站密码<input id="mc-password" type="password" autocomplete="current-password"></label>
         <label>LLM 地址（可选）<input id="llm-base-url" placeholder="https://api.openai.com/v1" autocomplete="url"></label>
         <label>LLM API Key（可选）<input id="llm-api-key" type="password" autocomplete="off"></label>
-        <label>模型名（可选）<input id="llm-model" placeholder="留空使用启发式策略"></label>
+        <label>模型名（可选）<input id="llm-model" placeholder="留空沿用已保存模型"></label>
       </div>
       <p class="helper-text">启动后配置由 Windows 本机加密保存；登录密码和模型密钥不会写入浏览器存储。之后可留空凭据并从本机加密配置恢复。调试提示、长期记忆与 Reflection 总结会分别保存。</p>
       <section class="session-controls" aria-labelledby="session-heading">

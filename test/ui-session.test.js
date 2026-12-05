@@ -11,7 +11,7 @@ async function ui() {
   }
   const context = vm.createContext({ document: { querySelector: node, querySelectorAll: () => [] }, localStorage: { getItem: () => null, setItem() {} }, fetch: async (url, options) => {
     requests.push({ url, options });
-    if (url === "/api/runtime/session") return { ok: true, json: async () => ({ ok: true }) };
+    if (url === "/api/runtime/session") return Response.json({ ok: true });
     if (url === "/api/runtime/reset") {
       return { ok: true, text: async () => JSON.stringify({ ok: true, player: "Alch" }), json: async () => ({ ok: true, player: "Alch" }) };
     }

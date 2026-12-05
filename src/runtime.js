@@ -21,6 +21,7 @@ import { estimateEarlySurvivalProgress } from "./strategy/early-survival-flow.js
 import { TimingModel } from "./scheduling/timing-model.js";
 import { DistributionPrefetch } from "./scheduling/distribution-prefetch.js";
 import { ProgressLedger } from "./strategy/progress-ledger.js";
+import { interpretOperator } from "./native/operator-control.js";
 
 export async function runDeathRecovery(executor, death) {
   // A death event starts cancellation asynchronously while the server still
@@ -62,10 +63,11 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", isChatEnabled: () => Boolean(config.chat.enabled), earlyGame: config.earlyGame !== false, programmaticOnly: config.distribution?.programmaticOnly !== false });
   const reflection = new ReflectionEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
-  const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
+  const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onOperator: input => runtime.operatorCommand(input), onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
+  let manual = false, operatorBusy = false;
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
-  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
+  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !manual && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
   const input = () => ({ environment: worldModel.latest, events: [...(debugStore.snapshot().timeline || []), ...(debugStore.snapshot().toolCalls || [])], hints: distribution.debugHints, currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: archive.snapshot() });
   const waitReady = async () => { for (let i = 0; i < 90; i++) { try { const s = (await client.status()).result;if(s?.ready&&s.alive)return s; } catch {} await new Promise(r => setTimeout(r, 1000)); } throw new Error("等待 Agent 就绪超时"); };
@@ -113,7 +115,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         plan = await distribution.replan(snapshot, { strategicPlan: strategy.currentPlan, execution, queuedTasks: execution.queuedTasks, nativeState: executor.nativeState, nextTask, repair });
       }
       catch { return null; }
-      if (stopped || !active) return null;
+      if (stopped || !active || manual) return null;
       if (epoch !== distributionFailureEpoch) {
         eventBus.emit("distribution-plan-discarded", { planIds: [plan?.planId], reason: "请求期间发生失败、危险或人工提示，旧预测已作废" });
         if (speculative) return null;
@@ -138,6 +140,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   // All wakeups share both generation AND queue insertion. Sharing only the
   // provider promise used to enqueue the same result twice at an idle boundary.
   const distribute = (...args) => {
+    if (manual) return Promise.resolve(null);
     const speculative = Boolean(args[2]);
     const repair = Boolean(args[3]);
     if (distributionDispatch) {
@@ -147,7 +150,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       const epoch = distributionFailureEpoch;
       return pending.then(plan => {
         const allowBusy = Boolean(args[1]);
-        if (epoch === distributionFailureEpoch && !stopped && active && !tacBusy && plan?.tasks?.length && (allowBusy || (!executor.busy && !executor.queueLength))) {
+        if (!manual && epoch === distributionFailureEpoch && !stopped && active && !tacBusy && plan?.tasks?.length && (allowBusy || (!executor.busy && !executor.queueLength))) {
           const enqueued = executor.enqueuePlan(plan);
           eventBus.emit(enqueued ? "distribution-plan-enqueued" : "distribution-plan-enqueue-skipped", { planId: plan.planId, taskCount: plan.tasks.length, queueLength: executor.queueLength, busy: executor.busy, joinedInFlight: true, reason: enqueued ? null : "duplicate-plan" });
         }
@@ -173,7 +176,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   });
   const scheduleQueueEmptyRecheck = () => {
     clearTimeout(queueEmptyTimer);
-    if (stopped || !active || tacBusy || executor.busy || executor.queueLength) return;
+    if (stopped || !active || manual || tacBusy || executor.busy || executor.queueLength) return;
     const delayMs = distribution.modelBlocked ? 30000 : Math.min(30000, 1000 * (2 ** queueEmptyAttempt++));
     eventBus.emit("distribution-idle-recheck", { delayMs, attempt: queueEmptyAttempt });
     queueEmptyTimer = setTimeout(() => {
@@ -276,7 +279,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       deathRecovery = null;
       tacBusy = false;
       if (stopped || deathEvent || !worldModel.latest.status?.alive) return;
-      await strategy.replan(worldModel.latest, { force: true, distribution: distribution.currentPlan })
+      if (!manual) await strategy.replan(worldModel.latest, { force: true, distribution: distribution.currentPlan })
         .catch(error => eventBus.emit("runtime-warning", { type: "respawn-planning", error: { message: error.message, code: error.code } }));
       executor.resume();
       eventBus.emit("respawned", { status: worldModel.latest.status });
@@ -284,8 +287,48 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     });
     return deathRecovery;
   };
-  return {
+  const runtime = {
     api: client, worldModel, executor, distribution, strategy, reflection, memory, memoryArchive: archive, timing: prefetch, tac: null, debug: { store: debugStore, server: debugServer }, events: eventBus,
+    async operatorCommand({ mode, text }) {
+      if (!active || stopped) throw new Error("请等待 Bot 就绪");
+      if (operatorBusy) throw new Error("上一条人工指令正在处理");
+      operatorBusy = true;
+      try {
+        if (mode === "release") {
+          manual = false;
+          debugStore.state.operatorManual = false;
+          if (!executor.busy && !executor.queueLength) scheduleQueueEmptyRecheck();
+          return { ok: true, reply: "已交回自动分发，已下发动作将继续执行。", manual };
+        }
+        const result = await interpretOperator({ provider, mode, text, environment: worldModel.latest,
+          strategy: strategy.currentPlan, execution: executor.snapshot(), chatEnabled: config.chat.enabled });
+        if (stopped) throw new Error("Bot 已停止");
+        if (mode === "ask") return { ok: true, reply: result.reply, model: config.llm.model, manual };
+        manual = true;
+        debugStore.state.operatorManual = true;
+        strategy.operatorRevision++;
+        distributionFailureEpoch++;
+        prefetch.invalidate("人工接管");
+        if (!tacBusy && !deathEvent && !deathRecovery && executor.running?.priority !== 100)
+          await executor.interrupt();
+        executor.cancelPending();
+        if (distributionDispatch) await distributionDispatch.promise.catch(() => {});
+        if (stopped) throw new Error("Bot 已停止");
+        Object.assign(distribution, { currentPlan: result.plan, continuingTask: null, resumeExact: false,
+          continuationProgress: null, lastFailure: null, warningBlocked: null });
+        if (result.strategy) {
+          strategy.currentPlan = result.strategy;
+          await strategy.save();
+          eventBus.emit("strategic-output", { plan: result.strategy, context: { layer: "operator" } });
+        }
+        await distribution.persist();
+        if (stopped) throw new Error("Bot 已停止");
+        eventBus.emit("distribution-output", { plan: result.plan, context: { layer: "operator" } });
+        executor.enqueuePlan(result.plan);
+        if (!tacBusy && !deathEvent && !deathRecovery) executor.resume();
+        return { ok: true, ...result, model: config.llm.model, manual };
+      } finally { operatorBusy = false; }
+    },
     setChatEnabled(enabled) {
       if (typeof enabled !== "boolean") throw new Error("聊天开关需要布尔值");
       config.chat.enabled = enabled;
@@ -309,7 +352,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
           if (progressResetPending) { await progressLedger.observe(rawFlow, { death: true }); progressResetPending = false; }
           else await progressLedger.observe(rawFlow);
           const phase = estimateEarlySurvivalProgress({ environment: snapshot, nativeState: executor.nativeState, progressLedger: progressSnapshot() }).currentIndex;
-          if (lastStrategicPhase !== null && phase !== lastStrategicPhase) {
+          if (!manual && lastStrategicPhase !== null && phase !== lastStrategicPhase) {
             lastStrategicPhase = phase;
             strategy.replan(snapshot, { force: true, distribution: distribution.currentPlan }).catch(error => eventBus.emit("strategic-error", { error }));
           }
@@ -319,7 +362,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       });
       reflectionTimer=setInterval(() => reflection.summarize(input()).catch(() => {}), config.intervals.reflectionMs || 180000);
       lastStrategicPhase = estimateEarlySurvivalProgress({ environment: worldModel.latest, nativeState: executor.nativeState, progressLedger: progressSnapshot() }).currentIndex;
-      await strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => {
+      if (!manual) await strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => {
         eventBus.emit("runtime-warning", { type: "initial-planning", error: { message: error.message, code: error.code } });
         return null;
       });
@@ -346,4 +389,5 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if(disconnectError) throw disconnectError;
     }
   };
+  return runtime;
 }

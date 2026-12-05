@@ -54,6 +54,10 @@ process.on("message", async message => {
       publish();
     } else if (type === "stop") {
       clearInterval(timer); if (runtime) await runtime.stop(); await journal;
+    } else if (type === "operator") {
+      if (!runtime) throw new Error("Agent 尚未启动");
+      const result = await runtime.operatorCommand(input);
+      send({ type: "reply", id, result }); publish(); return;
     } else if (type === "hint") {
       if (!runtime) throw new Error("Agent 尚未启动");
       const hint = runtime.distribution.addDebugHint(input.text); send({ type: "reply", id, result: { ok: true, hint } }); return;

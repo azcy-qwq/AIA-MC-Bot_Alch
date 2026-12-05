@@ -10,7 +10,6 @@ async function readResponse(response) {
   catch { return { ok: false, error: text.trim() || `HTTP ${response.status}` }; }
 }
 let showRaw = false;
-const CONFIG_STORAGE_KEY = "minecraft-agent-debug-config";
 const controlDialog = $("#control-dialog");
 let sessionFormKey, controlBusy = false, chatToggleBusy = false;
 let resettingBot = false;
@@ -48,24 +47,6 @@ function setControlBusy(value) {
   if (render.lastState) renderSessionControls(render.lastState);
   else for (const id of ["start-agent", "restart-agent", "stop-agent", "new-session"]) $(`#${id}`).disabled = value;
 }
-function loadSavedConfig() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || "{}");
-    delete saved["mc-password"];
-    delete saved["llm-api-key"];
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(saved));
-    for (const [key, value] of Object.entries(saved)) {
-      const input = document.querySelector(`#${key}`);
-      if (input && typeof value === "string") input.value = value;
-    }
-  } catch { /* Ignore malformed browser-local settings. */ }
-}
-function saveConfig() {
-  const config = {};
-  for (const id of ["api-base-url", "mc-username", "llm-base-url", "llm-model"]) config[id] = document.querySelector(`#${id}`).value;
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-}
-loadSavedConfig();
 $("#session-unlimited").addEventListener("change", () => {
   const unlimited = $("#session-unlimited").checked;
   $("#session-input").disabled = unlimited;
@@ -122,7 +103,6 @@ $("#start-agent").addEventListener("click", async event => {
     const response = await fetch("/api/runtime/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(launchInput()) });
     const body = await readResponse(response);
     if (!response.ok || body.ok === false) throw new Error(body.error || `启动失败 (${response.status})`);
-    saveConfig();
     $("#mc-password").value = "";
     $("#llm-api-key").value = "";
     error.textContent = body.reconfigured ? "配置已保存并应用，Agent 已重新启动。" : "Agent 已启动（留空的密码和密钥沿用已保存配置）。";
@@ -137,7 +117,7 @@ $("#new-session").addEventListener("click", async () => {
     const response = await fetch("/api/runtime/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ durationHours: Number($("#session-hours").value), unlimitedTokens: $("#session-unlimited").checked, inputTokens: Number($("#session-input").value), outputTokens: Number($("#session-output").value), planningGoal: $("#session-goal").value.trim(), config: launchInput() }) });
     const result = await readResponse(response);
     if (!response.ok || result.ok === false) throw new Error(result.error || `开启失败 (${response.status})`);
-    saveConfig(); $("#mc-password").value = ""; $("#llm-api-key").value = "";
+    $("#mc-password").value = ""; $("#llm-api-key").value = "";
     $("#control-error").textContent = "新一轮已启动；上一轮记录已归档，当前窗口重新计时。";
   } catch (error) { $("#control-error").textContent = error.message; }
   finally { await poll(); setControlBusy(false); }
@@ -182,6 +162,31 @@ $("#run-reflection").addEventListener("click", async event => {
   } catch (error) {
     $("#reflection-document").textContent = error.message;
   } finally { button.disabled = false; }
+});
+
+const operatorButtons = [...document.querySelectorAll("[data-operator]")];
+for (const button of operatorButtons) button.addEventListener("click", async () => {
+  const mode = button.dataset.operator;
+  const input = $("#operator-text");
+  const output = $("#operator-output");
+  if (mode !== "release" && !input.value.trim()) {
+    output.textContent = "请先输入问题或指令。";
+    input.focus();
+    return;
+  }
+  operatorButtons.forEach(item => { item.disabled = true; });
+  output.textContent = mode === "release" ? "正在交回自动分发…" : "等待 DeepSeek 回复…";
+  try {
+    const response = await fetch("/api/debug/operator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, text: input.value.trim() }) });
+    const result = await readResponse(response);
+    if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    const lines = [result.model, result.reply].filter(Boolean);
+    if (result.strategy) lines.push(JSON.stringify(result.strategy, null, 2));
+    if (result.plan) lines.push(JSON.stringify(result.plan.tasks, null, 2));
+    output.textContent = lines.join("\n\n");
+    await poll();
+  } catch (error) { output.textContent = error.message; }
+  finally { operatorButtons.forEach(item => { item.disabled = false; }); }
 });
 
 document.querySelectorAll(".tab").forEach(button => button.addEventListener("click", () => {
@@ -528,6 +533,7 @@ function renderTac(state) {
 }
 
 function render(state) {
+  $("#operator-mode").textContent = state.status === "stopped" ? "Bot 已停止" : state.operatorManual ? "人工接管中" : "自动分发";
   render.lastState = state;
   renderSessionControls(state);
   const chatToggle = $("#chat-enabled");

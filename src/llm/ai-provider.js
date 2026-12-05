@@ -1,4 +1,4 @@
-const PRIORITY = Object.freeze({ tac: 0, distribution: 1, strategic: 2, reflection: 3 });
+const PRIORITY = Object.freeze({ operator: -1, tac: 0, distribution: 1, strategic: 2, reflection: 3 });
 
 function queueError(code, message) {
   return Object.assign(new Error(message), { code });
