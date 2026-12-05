@@ -1,10 +1,10 @@
 #include "engine.hpp"
 #include <functional>
 namespace mc {
+static const std::vector<std::string> woods={"oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","pale_oak"};
 J Engine::recipes(std::string item,int requested,const J& inv){
   if(requested<1||requested>256)throw Failure("bad_args","合成产物数量需在1到256之间");J alternatives=J::array();int out=1;bool table=true,needsTotal=false;
   auto recipe=[&](J needs){alternatives.push_back(needs);};
-  static const std::vector<std::string> woods={"oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","pale_oak"};
   auto plankNeeds=[&](int required){
     J needs=J::object();auto choices=woods;
     std::stable_sort(choices.begin(),choices.end(),[&](const std::string&a,const std::string&b){return count(inv,a+"_planks")>count(inv,b+"_planks");});
@@ -446,8 +446,9 @@ J Engine::workshop(const J& p){
   if(!remaining)return finishSmelt();
   int existing=sectionCount(view,"input",input),loadN=std::max(0,remaining-existing);
   if(count(inv,input)<loadN)throw Failure("missing_ingredients","入炉前原料不足",{{"item",input},{"need",loadN},{"available",count(inv,input)},{"alreadyLoaded",existing}});
-  auto burnTicks=[](const std::string& item){if(item=="coal"||item=="charcoal")return 1600;if(item=="coal_block")return 16000;if(item=="stick")return 100;if(ends(item,"_log")||ends(item,"_wood")||ends(item,"_planks"))return 300;return 0;};
+  auto burnTicks=[](const std::string& item){if(item=="coal"||item=="charcoal")return 1600;if(item=="coal_block")return 16000;if(item=="stick")return 100;if(ends(item,"_planks"))return 300;return 0;};
   std::string fuel=p.value("fuel",std::string());
+  if(ends(fuel,"_log")||ends(fuel,"_wood"))fuel.clear();
   auto fuelNeeded=[&](std::string candidate){int ticks=burnTicks(candidate);if(!ticks)return 100000;int stocked=sectionCount(view,"fuel",candidate)*ticks;
     // Burning time remains valid when the last fuel item has already vanished.
     if(view.value("info",J::object()).value("burning",false))stocked+=int(view.value("info",J::object()).value("fuel_left",0.0)*ticks);
@@ -455,12 +456,25 @@ J Engine::workshop(const J& p){
   auto fuelAvailable=[&](std::string candidate){return count(inv,candidate)-(candidate==input?loadN:0);};
   if(fuel.empty()){
     for(auto a:view.value("sections",J::object()).value("fuel",J::array()))if(burnTicks(name(a))&&fuelAvailable(name(a))>=fuelNeeded(name(a)))fuel=name(a);
-    std::vector<std::string> fuels={"coal","charcoal","coal_block"};for(auto a:inv.value("items",J::array()))if(burnTicks(name(a)))fuels.push_back(name(a));
+    std::vector<std::string> fuels={"coal","charcoal","coal_block"};
+    for(const auto& a:inv.value("items",J::array()))if(ends(name(a),"_planks"))fuels.push_back(name(a));
+    fuels.push_back("stick");
     for(auto candidate:fuels)if(fuel.empty()&&fuelAvailable(candidate)>=fuelNeeded(candidate))fuel=candidate;
   }
-  if(!burnTicks(fuel))throw Failure("missing_fuel","需煤、木炭、原木、木板或木棍作为燃料；木头也可烧出首批木炭");
+  for(const auto& wood:woods){
+    const auto planks=wood+"_planks";
+    if(!fuel.empty()&&fuel!=planks)continue;
+    const int shortage=fuelNeeded(planks)-count(inv,planks);
+    if(shortage<=0||std::max(fuelAvailable(wood+"_log"),fuelAvailable(wood+"_wood"))<(shortage+3)/4)continue;
+    craft(planks,shortage,J(),false);
+    inv=inventory();
+    fuel=planks;
+    break;
+  }
+  if(!burnTicks(fuel))throw Failure("missing_fuel","煤、木炭、木板或木棍不足；已预留熔炼原料");
   for(auto a:view.value("sections",J::object()).value("fuel",J::array()))if(!name(a).empty()&&name(a)!=fuel)takeSection("fuel",name(a),a.value("count",0));
   inv=inventory();int fuelN=fuelNeeded(fuel);if(fuelAvailable(fuel)<fuelN)throw Failure("missing_fuel","入炉前燃料不足",{{"fuel",fuel},{"need",fuelN},{"available",fuelAvailable(fuel)}});
+  if(count(inv,input)<loadN)throw Failure("missing_ingredients","装炉时原料已变化",{{"item",input},{"need",loadN}});
   J ops=J::array();if(loadN)ops.push_back({{"op","put"},{"item",input},{"count",loadN},{"to","input"}});if(fuelN)ops.push_back({{"op","put"},{"item",fuel},{"count",fuelN},{"to","fuel"}});if(!ops.empty())api("windowAct",{{"target",target},{"ops",ops}});
   while(true){status();auto now=api("windowView",{{"target",target}});int ready=sectionCount(now,"output",output);if(ready)takeSection("output",output,ready);
     remaining=std::max(0,targetOutput-count(inventory(),output));batch["remaining"]=remaining;save();if(!remaining)break;

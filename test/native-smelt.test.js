@@ -13,6 +13,14 @@ async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, 
   const api = { async request(url, { body = {} } = {}) {
     if (url === "/status") return { ok: true, result: { alive: true, ready: true, pos: [0.5, 64, 0.5], dimension: "overworld", health: 20, held: values.stone_pickaxe ? { name: "stone_pickaxe", count: 1, slot: 36 } : null } };
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(values).filter(([name, count]) => count > 0 && name !== "stone_pickaxe").map(([name, count]) => ({ name, count })), held: values.stone_pickaxe ? { name: "stone_pickaxe", count: 1, slot: 36 } : null, empty_slots: 20 } };
+    if (url === "/craft") {
+      assert.equal(body.item,"birch_planks");
+      const logs=Math.ceil(body.count/4);
+      assert.ok(values.birch_log>=logs);
+      values.birch_log-=logs;
+      values.birch_planks=(values.birch_planks || 0)+4*logs;
+      return {ok:true,result:{}};
+    }
     if (url === "/find_blocks") return { ok: true, result: { blocks: placed ? [{ pos: furnace, name: "furnace" }] : [] } };
     if (url === "/get_block") return { ok: true, result: { name: placed && body.pos.join(",") === furnace.join(",") ? "furnace" : body.pos[1] < 64 ? "stone" : "air" } };
     if (url === "/place") { assert.deepEqual(body.pos, furnace);assert.equal(values.furnace, 1);values.furnace--;placed = true;return { ok: true, result: {} }; }
@@ -43,11 +51,30 @@ async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, 
   try { await run({ bridge, puts, digs, values }); } finally { bridge.close();await rm(directory, { recursive: true, force: true }); }
 }
 
-test("native smelting clears unrelated output and uses logs for the first charcoal", async () => {
+test("native smelting reserves charcoal input and converts a spare log to plank fuel", async () => {
   await fixture({ stock: { birch_log: 10 }, output: [{ name: "iron_ingot", count: 2 }] }, async ({ bridge, puts, values }) => {
     const outcome = await bridge.run("workshop", { mode: "smelt", item: "birch_log", count: 4, fuel: "birch_log" }).promise;
-    assert.equal(outcome.result.smelted, "charcoal");assert.equal(values.charcoal, 4);assert.equal(values.iron_ingot, 2);assert.equal(values.birch_log, 3);
-    assert.deepEqual(puts.map(op => [op.to, op.item, op.count]), [["input", "birch_log", 4], ["fuel", "birch_log", 3]]);
+    assert.equal(outcome.result.smelted, "charcoal");assert.equal(values.charcoal, 4);assert.equal(values.iron_ingot, 2);assert.equal(values.birch_log, 5);
+    assert.deepEqual(puts.map(op => [op.to, op.item, op.count]), [["input", "birch_log", 4], ["fuel", "birch_planks", 3]]);
+  });
+});
+
+test("three raw iron use two planks and leave surplus planks in inventory", async () => {
+  await fixture({stock:{raw_iron:3,birch_log:3,birch_planks:1,stick:2}},async ({bridge,puts,values})=>{
+    const outcome=await bridge.run("workshop",{mode:"smelt",item:"raw_iron",count:3}).promise;
+    assert.equal(outcome.result.smelted,"iron_ingot");
+    assert.deepEqual(puts.map(op=>[op.to,op.item,op.count]),[["input","raw_iron",3],["fuel","birch_planks",2]]);
+    assert.equal(values.birch_log,2);
+    assert.equal(values.birch_planks,3);
+  });
+});
+
+test("logs reserved as charcoal input are never spent to prepare fuel", async () => {
+  await fixture({stock:{birch_log:4}},async ({bridge,puts,values})=>{
+    const outcome=await bridge.run("workshop",{mode:"smelt",item:"birch_log",count:4}).promise;
+    assert.equal(outcome.result.code,"missing_fuel");
+    assert.equal(values.birch_log,4);
+    assert.deepEqual(puts,[]);
   });
 });
 
