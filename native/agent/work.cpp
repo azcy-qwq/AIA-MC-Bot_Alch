@@ -488,6 +488,7 @@ J Engine::run(std::string job,const J& p){
   if(job=="collect_seeds")return collectSeeds(p);
   if(job=="interact"){
     const std::string item=p.value("item",std::string());
+    if(item=="bucket"&&p.value("fillFrom",std::string())=="lava")return fillLavaBucket(point(p.at("pos")));
     if(item=="wooden_hoe"){
       if(!p.contains("pos"))throw Failure("bad_args","木锄耕地需要目标坐标");
       const P soil=point(p["pos"]), above{soil[0],soil[1]+1,soil[2]};
