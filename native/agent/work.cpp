@@ -473,6 +473,46 @@ J Engine::run(std::string job,const J& p){
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTreePillar();
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot"&&state.contains("oreScaffold")&&state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false)){status();recoverOreScaffold();}
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTemporaryFacilities();
+  if(p.contains("spectatorOperation")){
+    const auto live=status();
+    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
+    const P target=point(p.at("target"));
+    const auto op=p.at("spectatorOperation").get<std::string>();
+    if(job=="move_to"&&(op=="walk"||op=="tunnel")){
+      navigate(target,op=="tunnel");return {{"reached",true},{"pos",jp(target)}};
+    }
+    if(job!="mine_vein"||(op!="dig"&&op!="vein"))throw Failure("bad_args","未知的旁观指令");
+    const auto expected=p.at("block").get<std::string>();
+    if(name(block(target,true))!=expected)throw Failure("target_changed","目标方块已经变化",{{"pos",jp(target)}});
+    if(distance(point(live["pos"]),target)>6)approach(target,false,false,true);
+    if(op=="dig"&&!ends(expected,"_ore")){
+      approachHarvest(target);
+      if(name(block(target,true))!=expected)throw Failure("target_changed","接近后方块已变化");
+      tool(ends(expected,"_log")||ends(expected,"_stem"),expected);
+      dig(target,true,false,false);return {{"mined",1},{"pos",jp(target)}};
+    }
+    if(!ends(expected,"_ore"))throw Failure("bad_args","矿脉起点必须是矿石");
+    auto family=[](std::string n){return n.rfind("deepslate_",0)==0?n.substr(10):n;};
+    std::set<P> seen{target};
+    std::vector<P> pending{target};
+    int mined=0;
+    while(!pending.empty()){
+      P q=pending.back();pending.pop_back();
+      if(family(name(block(q,true)))!=family(expected)){
+        if(q==target)throw Failure("target_changed","矿脉起点已变化");
+        continue;
+      }
+      harvestOre(q);++mined;
+      if(op=="dig")break;
+      std::vector<P> neighbors;
+      for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)for(int z=-1;z<=1;z++){
+        P n=add(q,{x,y,z});if(seen.insert(n).second)neighbors.push_back(n);
+      }
+      observe(neighbors,true);
+      for(P n:neighbors)if(family(name(block(n)))==family(expected))pending.push_back(n);
+    }
+    return {{"mined",mined},{"pos",jp(target)}};
+  }
   if(job=="explore_cave"||job=="gather_resources"){J q=p;q["mode"]=job=="explore_cave"?"cave":"surface";return explore(q);}
   if(job=="enchant_equipment"||job=="build_enchanting_area"){J q=p;q["mode"]=job=="build_enchanting_area"?"build":"enchant";return enchanting(q);}
   if(job=="chop_tree")return gather(p,true);if(job=="mine_vein")return gather(p,false);if(job=="fishbone_mine")return fishbone(p);if(job=="collect_drops")return collectDrops(p);

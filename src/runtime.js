@@ -21,7 +21,7 @@ import { estimateEarlySurvivalProgress } from "./strategy/early-survival-flow.js
 import { TimingModel } from "./scheduling/timing-model.js";
 import { DistributionPrefetch } from "./scheduling/distribution-prefetch.js";
 import { ProgressLedger } from "./strategy/progress-ledger.js";
-import { interpretOperator } from "./native/operator-control.js";
+import { interpretOperator, spectatorOrder } from "./native/operator-control.js";
 
 export async function runDeathRecovery(executor, death) {
   // A death event starts cancellation asynchronously while the server still
@@ -289,7 +289,8 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   };
   const runtime = {
     api: client, worldModel, executor, distribution, strategy, reflection, memory, memoryArchive: archive, timing: prefetch, tac: null, debug: { store: debugStore, server: debugServer }, events: eventBus,
-    async operatorCommand({ mode, text }) {
+    async operatorCommand(input) {
+      const { mode, text } = input;
       if (!active || stopped) throw new Error("请等待 Bot 就绪");
       if (operatorBusy) throw new Error("上一条人工指令正在处理");
       operatorBusy = true;
@@ -300,7 +301,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
           if (!executor.busy && !executor.queueLength) scheduleQueueEmptyRecheck();
           return { ok: true, reply: "已交回自动分发，已下发动作将继续执行。", manual };
         }
-        const result = await interpretOperator({ provider, mode, text, environment: worldModel.latest,
+        const result = mode === "spectator" ? spectatorOrder(input, worldModel.latest.status) : await interpretOperator({ provider, mode, text, environment: worldModel.latest,
           strategy: strategy.currentPlan, execution: executor.snapshot(), chatEnabled: config.chat.enabled });
         if (stopped) throw new Error("Bot 已停止");
         if (mode === "ask") return { ok: true, reply: result.reply, model: config.llm.model, manual };

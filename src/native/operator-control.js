@@ -1,6 +1,24 @@
 import { SCRIPT_CATALOG, normalizeNativePlan } from "./distribution.js";
 import { normalizeStrategicPlan } from "../strategy/strategic-engine.js";
 
+export function spectatorOrder(input, status) {
+  const { operation, target, dimension, block } = input;
+  const labels = { dig: "挖指定方块", vein: "挖指定矿脉", walk: "走到目标", tunnel: "开路到目标" };
+  if (!Object.hasOwn(labels, operation) || !Array.isArray(target) || target.length !== 3 ||
+      !target.every(Number.isSafeInteger) || Math.abs(target[0]) > 30000000 || Math.abs(target[2]) > 30000000 ||
+      target[1] < -64 || target[1] > 319) throw new Error("目标动作或坐标无效");
+  if (!status?.ready || !status.alive || status.username !== "Alch" || dimension !== status.dimension)
+    throw new Error("Alch 尚未就绪，或旁观者与 Alch 的维度不同");
+  const mining = operation === "dig" || operation === "vein";
+  if (mining && (typeof block !== "string" || !/^[a-z0-9_]+$/.test(block) || (operation === "vein" && !block.endsWith("_ore"))))
+    throw new Error("目标方块与挖掘指令不符");
+  const type = mining ? "mine_vein" : "move_to";
+  const params = { target, spectatorOperation: operation, dimension, ...(mining ? { block } : {}) };
+  const title = labels[operation] + " (" + target.join(", ") + ")";
+  const plan = normalizeNativePlan({ rationale: title, tasks: [{ title, actions: [{ type, params }] }] });
+  return { reply: "已派发给 Alch：" + title, plan };
+}
+
 export async function interpretOperator({ provider, mode, text, environment, strategy, execution, chatEnabled }) {
   if (!["ask", "control"].includes(mode) || typeof text !== "string" || !text.trim() || text.length > 4000)
     throw new Error("请输入 1 到 4000 字的指令，并选择询问或接管");
