@@ -37,13 +37,13 @@ inline bool ends(std::string a,std::string b){return a.size()>=b.size()&&a.compa
 inline bool air(const J& b){return name(b)=="air"||name(b)=="cave_air";}
 // Walking clearance is not the same as empty space for placing/digging.
 // Non-colliding ground cover must never become a phantom step or support.
-inline bool passable(const J& b){static const std::set<std::string> plants={"grass","short_grass","tall_grass","fern","large_fern","torch","wall_torch","dandelion","poppy","wildflowers","leaf_litter","pink_petals","sugar_cane","wheat","carrots","potatoes","beetroots","nether_wart"};return air(b)||plants.count(name(b));}
+inline bool passable(const J& b){static const std::set<std::string> plants={"grass","short_grass","tall_grass","fern","large_fern","torch","wall_torch","dandelion","poppy","wildflowers","leaf_litter","pink_petals","sugar_cane","wheat","carrots","potatoes","beetroots","nether_wart"};if(air(b)||plants.count(name(b)))return true;if(name(b)=="snow"){auto properties=b.value("properties",J::object());int layers=properties.value("layers",1);return layers>=1&&layers<8;}return false;}
 inline bool leatherAnimal(const J& e){return std::set<std::string>{"cow","mooshroom","horse","donkey","mule"}.count(name(e))&&!e.value("baby",false)&&!e.value("is_baby",false)&&!e.value("tamed",false)&&!e.value("is_tamed",false)&&(!e.contains("age")||!e["age"].is_number()||e["age"].get<double>()>=0)&&(!e.contains("owner")||e["owner"].is_null()||e["owner"]=="")&&(!e.contains("custom_name")||e["custom_name"].is_null()||e["custom_name"]=="");}
 inline bool liquid(const J& b){auto n=name(b);return n=="water"||n=="lava"||n=="flowing_water"||n=="flowing_lava"||n=="bubble_column";}
 inline bool important(const J& b){auto n=name(b);return n=="bedrock"||n=="barrier"||n=="void_air"||n=="enchanting_table"||n=="bookshelf"||n=="chest"||n=="trapped_chest"||n=="crafting_table"||n=="furnace"||n=="blast_furnace"||n=="smoker"||n=="ender_chest"||ends(n,"_bed")||ends(n,"_shulker_box")||n.find("portal")!=std::string::npos;}
 inline bool support(const J& b){auto n=name(b);return !n.empty()&&!passable(b)&&!liquid(b)&&n!="void_air"&&n!="fire"&&n!="soul_fire"&&n!="cobweb"&&n!="ladder"&&n!="vine"&&n!="snow"&&!ends(n,"_sapling")&&!ends(n,"_flower")&&!ends(n,"_carpet")&&!ends(n,"_slab")&&!ends(n,"_stairs")&&!ends(n,"_fence")&&!ends(n,"_wall")&&!ends(n,"_trapdoor");}
 inline bool falling(const J& b){return name(b)=="sand"||name(b)=="gravel"||name(b)=="red_sand";}
-inline bool terrain(const J& b){static const std::set<std::string>s={"stone","dirt","grass_block","coarse_dirt","rooted_dirt","clay","deepslate","cobblestone","cobbled_deepslate","tuff","granite","diorite","andesite","netherrack","calcite","dripstone_block","smooth_basalt","basalt","blackstone"};return s.count(name(b))||falling(b)||ends(name(b),"_ore");}
+inline bool terrain(const J& b){static const std::set<std::string>s={"stone","dirt","grass_block","coarse_dirt","rooted_dirt","clay","deepslate","cobblestone","cobbled_deepslate","tuff","granite","diorite","andesite","netherrack","calcite","dripstone_block","smooth_basalt","basalt","blackstone","snow"};return s.count(name(b))||falling(b)||ends(name(b),"_ore");}
 inline const std::array<P,4> dirs={P{1,0,0},P{-1,0,0},P{0,0,1},P{0,0,-1}};
 inline bool hasIronArmor(const J& inv){
   std::set<std::string> parts;
@@ -113,8 +113,8 @@ class Engine {
   bool openResourceAccess(P target,bool surfaceOnly=false);
   void requireSafeResourcePosition();
   void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();
-  J gather(const J& params,bool wood); J harvestTrees(const J& params); J collectDrops(const J& params); J fishbone(const J& params); J workshop(const J& params); J combat(const J& params); J survive(const J& params); J maintain(const J& params); J recover(const J& params);
-  J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);
+  J gather(const J& params,bool wood); J harvestTrees(const J& params); J collectDrops(const J& params); J collectSeeds(const J& params); J fishbone(const J& params); J workshop(const J& params); J combat(const J& params); J survive(const J& params); J maintain(const J& params); J recover(const J& params);
+  J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); void reclaimFurnace(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);
   void recoverDigCompatibility();
   P placeFacility(std::string kind,P preferred,bool temporary=false);
   void reclaimTemporaryFacility(const std::string& kind,bool finished);

@@ -49,86 +49,22 @@ J Engine::recipes(std::string item,int requested,const J& inv){
     if(score<shortage){best=needs;missing=lack;shortage=score;}}
   return {{"item",item},{"requested",requested},{"produced",out*batches},{"needs",best},{"missing",missing},{"table",table}};
 }
-static std::string temporaryKey(const std::string& dimension,const std::string& kind){
-  return dimension+":"+kind;
-}
-static std::string backfillMaterial(Engine& engine,const J& stock,const std::string& original){
-  if(engine.count(stock,original)>0)return original;
-  if(original=="deepslate"&&engine.count(stock,"cobbled_deepslate")>0)return "cobbled_deepslate";
-  for(const auto* item:{"cobblestone","cobbled_deepslate","dirt","netherrack"}){
-    if(engine.count(stock,item)>0)return item;
-  }
-  return {};
-}
-P Engine::placeFacility(std::string kind,P preferred,bool temporary){
+P Engine::placeFacility(std::string kind,P preferred){
   P feet=point(status()["pos"]);std::vector<P> candidates{preferred};
   const std::string placementKey=dimension+":"+kind+":"+jp(preferred).dump();
-  auto placements=state.value("facilityPlacements",J::object());if(!temporary&&placements.contains(placementKey))candidates.insert(candidates.begin(),point(placements[placementKey]));
+  auto placements=state.value("facilityPlacements",J::object());if(placements.contains(placementKey))candidates.insert(candidates.begin(),point(placements[placementKey]));
   auto remember=[&](P q){state["facilityCache"][dimension+":"+kind]=jp(q);state["facilityPlacements"][placementKey]=jp(q);save();return q;};
-  const auto key=temporaryKey(dimension,kind);
-  if(temporary&&state.value("temporaryFacilities",J::object()).contains(key))
-    throw Failure("missing_facility_space","已有临时工作站或未回填的开槽，保留原记录",{{"item",kind}});
-  for(int dy:{0,1,-1})for(int radius=1;radius<=3;radius++)for(int dx=-radius;dx<=radius;dx++)for(int dz=-radius;dz<=radius;dz++)
-    if(std::max(std::abs(dx),std::abs(dz))==radius)candidates.push_back(add(feet,{dx,dy,dz}));
-  std::vector<P> recesses;
+  for(int dy:{0,1,-1})for(int radius=1;radius<=3;radius++)for(int dx=-radius;dx<=radius;dx++)for(int dz=-radius;dz<=radius;dz++)if(std::max(std::abs(dx),std::abs(dz))==radius)candidates.push_back(add(feet,{dx,dy,dz}));
   std::set<P> seen;
   for(P q:candidates){
     if(!seen.insert(q).second||distance(feet,q)>4||q==feet||q==add(feet,{0,1,0}))continue;
     bool doorway=false;for(const auto& area:state["workareas"])if(area.value("dimension",std::string())==dimension)for(auto key:{"entrance","exit"})if(area.contains(key)&&q==point(area[key]))doorway=true;if(doorway)continue;
-    auto cell=block(q,true);if(name(cell)==kind){approach(q);return temporary?q:remember(q);}
-    if(temporary&&protectedAt(q))continue;
-    if(temporary&&q[1]==feet[1]&&distance(q,feet)==1&&!air(cell))recesses.push_back(q);
+    auto cell=block(q,true);if(name(cell)==kind){approach(q);return remember(q);}
     if(!air(cell)||!support(block(add(q,{0,-1,0}),true)))continue;
     if(kind=="chest"&&!air(block(add(q,{0,1,0}),true)))continue;
-    if(temporary){state["temporaryFacilities"][key]={{"pos",jp(q)},{"original","air"}};save();}
-    try{place(q,kind);}catch(const Failure&e){
-      if(e.code!="occupied"&&e.code!="no_support"&&e.code!="out_of_reach"&&e.code!="out_of_range"&&e.code!="not_visible")throw;
-      if(temporary){
-        if(name(block(q,true))==kind)throw;
-        state["temporaryFacilities"].erase(key);save();
-      }
-      continue;
-    }
-    if(!temporary)remember(q);
+    try{place(q,kind);}catch(const Failure&e){if(e.code=="occupied"||e.code=="no_support"||e.code=="out_of_reach"||e.code=="out_of_range")continue;throw;}
+    remember(q);
     progress("facility_placed",{{"item",kind},{"requested",jp(preferred)},{"pos",jp(q)},{"relocated",q!=preferred}});return q;
-  }
-  for(P q:recesses){
-    auto cell=block(q,true);
-    const auto original=name(cell);
-    if(!terrain(cell)||important(cell)||falling(cell)||ends(original,"_ore")||!cell.value("diggable",true)||
-       !support(block(add(q,{0,-1,0}),true))||falling(block(add(q,{0,1,0}),true)))continue;
-    std::vector<P> boundaries{add(q,{0,1,0})};
-    for(P d:dirs)boundaries.push_back(add(q,d));
-    observe(boundaries,true);
-    if(std::any_of(boundaries.begin(),boundaries.end(),[&](P boundary){
-      const auto b=block(boundary);
-      return name(b).empty()||name(b)=="void_air"||liquid(b);
-    }))continue;
-    const auto stock=inventory();
-    // Stone and deepslate supply their own filler with a suitable pickaxe.
-    // Other walls, such as clay, require filler already in the inventory.
-    const auto reserved=backfillMaterial(*this,stock,original);
-    if(reserved.empty()&&((original!="stone"&&original!="deepslate")||stock.value("empty_slots",1)==0))continue;
-    tool(false,original);
-    // Commit the original wall to disk before opening the recess. Cleanup
-    // can then distinguish a failed placement from a station still in use.
-    state["temporaryFacilities"][key]={{"pos",jp(q)},{"original",original},{"fill",reserved}};
-    save();
-    try{
-      dig(q,true,false,false);
-      const auto material=backfillMaterial(*this,inventory(),original);
-      if(material.empty())throw Failure("facility_backfill_pending","开槽材料尚未入包，保留回填记录",{{"pos",jp(q)}});
-      state["temporaryFacilities"][key]["fill"]=material;
-      save();
-      place(q,kind);
-    }catch(const Failure& error){
-      if(error.code=="occupied"||error.code=="no_support"||error.code=="out_of_reach"||
-         error.code=="out_of_range"||error.code=="not_visible"||error.code=="place_failed"||
-         error.code=="place_not_applied")reclaimTemporaryFacility(kind,false);
-      throw;
-    }
-    progress("facility_recess_opened",{{"item",kind},{"pos",jp(q)},{"original",original}});
-    return q;
   }
   throw Failure("missing_facility_space","附近没有可安全放置工作站的位置，保留物品与现有设施",{{"item",kind},{"requested",jp(preferred)}});
 }
@@ -153,123 +89,65 @@ P Engine::facility(std::string kind,const J& p){
   auto present=[&](P q){try{return name(block(q,true))==kind;}catch(const Failure& e){if(e.code=="not_loaded")return false;throw;}};
   std::set<P> rejected;
   std::vector<P> nearby;
-  auto temporary=state.value("temporaryFacilities",J::object()).value(key,J());
-  if(temporary.is_object())nearby.push_back(point(temporary["pos"]));
+  if(state.value("temporaryWorkbench",J()).is_object()&&kind=="crafting_table"&&state["temporaryWorkbench"].value("dimension",std::string())==dimension)nearby.push_back(point(state["temporaryWorkbench"]["pos"]));
   if(state["facilityCache"].contains(key))nearby.push_back(point(state["facilityCache"][key]));
   for(P q:nearby){if(distance(feet,q)>8||!rejected.insert(q).second)continue;if(!present(q))continue;try{approach(q);return remember(q);}catch(const Failure&e){if(!navigationFailure(e))throw;}}
   if(kind=="crafting_table"&&count(inventory(),kind)>0)throw Failure("missing_facility","使用随身工作台就地合成，不探测远处旧基地");
   // Use an already carried station locally before searching distant bases.
   if((kind=="furnace"||(kind=="chest"&&p.value("mode",std::string())=="store"))&&p.value("mode",std::string())!="take"&&count(inventory(),kind)>0){
-    try{return remember(placeFacility(kind,add(feet,{1,0,0}),kind=="furnace"));}
+    try{
+      auto placed=remember(placeFacility(kind,add(feet,{1,0,0})));
+      if(kind=="furnace"){
+        state["temporaryFurnace"]={{"pos",jp(placed)},{"dimension",dimension}};
+        save();
+      }
+      return placed;
+    }
     catch(const Failure&e){if(e.code!="missing_facility_space")throw;}
   }
   std::vector<P> candidates;for(auto& a:state["workareas"])if(a.value("dimension",std::string())==dimension&&a.value("facilities",J::object()).contains(kind))candidates.push_back(point(a["facilities"][kind]));
   auto found=api("findBlocks",{{"types",J::array({kind})},{"radius",32},{"limit",8}});for(auto b:found.value("blocks",J::array()))if(b.contains("pos"))candidates.push_back(point(b["pos"]));std::sort(candidates.begin(),candidates.end(),[&](P a,P b){return distance(a,feet)<distance(b,feet);});
   for(P q:candidates){if(distance(feet,q)>32||!rejected.insert(q).second||!present(q))continue;try{approach(q);return remember(q);}catch(const Failure&e){if(!navigationFailure(e))throw;}}
-  throw Failure("missing_facility","没有可达的 "+kind+"，请携带设施或指定可达坐标");
-}
-void Engine::reclaimTemporaryFacility(const std::string& kind,bool finished){
-  const auto key=temporaryKey(dimension,kind);
-  auto records=state.find("temporaryFacilities");
-  if(records==state.end()||!records->contains(key))return;
-  auto& record=(*records)[key];
-  if(finished&&!record.value("cleanup",false)){record["cleanup"]=true;save();}
-  const P pos=point(record["pos"]);
-  const auto original=record.value("original",std::string("air"));
-  auto clearRecord=[&](){
-    if(state["facilityCache"].value(key,J())==jp(pos))state["facilityCache"].erase(key);
-    records->erase(key);save();
-  };
-  if(protectedAt(pos)||distance(point(status()["pos"]),pos)>4)return;
-  try{
-    const auto cell=block(pos,true);
-    auto fill=record.value("fill",std::string());
-    if(name(cell)==original&&!air(cell)){clearRecord();return;}
-    if(!fill.empty()&&name(cell)==fill){clearRecord();return;}
-    if(name(cell)==kind){
-      if(!record.value("cleanup",false))return;
-      if(kind=="furnace"){
-        const J target={{"pos",jp(pos)}};
-        const auto view=api("windowView",{{"target",target}});
-        const auto sections=view.value("sections",J::object());
-        for(auto section:{"input","output"}){
-          if(!sections.contains(section)||!sections[section].is_array()||!sections[section].empty())return;
-        }
-        if(!sections.contains("fuel")||!sections["fuel"].is_array())return;
-        tool(false,"stone");
-        for(const auto& stack:sections["fuel"]){
-          const auto item=name(stack);
-          const int amount=stack.value("count",0);
-          if(item.empty()||amount<=0)return;
-          const int before=count(inventory(),item);
-          api("windowAct",{{"target",target},{"ops",J::array({J{{"op","take"},{"from","fuel"},{"item",item},{"count",amount}}})}});
-          if(count(inventory(),item)-before<amount)return;
-        }
-      }
-      const auto stock=inventory();
-      if(original!="air"){
-        fill=backfillMaterial(*this,stock,original);
-        if(fill.empty())throw Failure("missing_item","拆除工作站前需要预留回填材料");
-        record["fill"]=fill;
-      }
-      record["reclaimBefore"]=count(stock,kind);save();
-      api("dig",{{"pos",jp(pos)},{"collect",true}});
-      if(!air(block(pos,true)))throw Failure("dig_not_applied","临时工作站尚未回收");
-    }else if(!air(cell))return;
-    if(record.contains("reclaimBefore")&&count(inventory(),kind)<=record["reclaimBefore"].get<int>()){
-      try{collectDrops({{"types",J::array({kind})},{"radius",5},{"near",jp(pos)}});}
-      catch(const Failure& e){
-        if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"||
-           e.code=="cancelled"||e.code=="interrupted"||e.code=="state_write")throw;
-        progress("facility_pickup_pending",{{"item",kind},{"pos",jp(pos)},{"code",e.code}});
-      }
-      if(count(inventory(),kind)<=record["reclaimBefore"].get<int>())
-        progress("facility_pickup_pending",{{"item",kind},{"pos",jp(pos)}});
-    }
-    if(original!="air"){
-      auto inv=inventory();
-      std::string material=!fill.empty()&&count(inv,fill)>0?fill:backfillMaterial(*this,inv,original);
-      if(material.empty()){
-        const std::string drop=original=="stone"?"cobblestone":original=="deepslate"?"cobbled_deepslate":original;
-        collectDrops({{"types",J::array({drop})},{"radius",4},{"near",jp(pos)}});
-        inv=inventory();
-        material=backfillMaterial(*this,inv,original);
-      }
-      if(material.empty())throw Failure("missing_item","缺少开槽回填材料");
-      record["fill"]=material;save();
-      place(pos,material);
-      progress("facility_recess_backfilled",{{"item",kind},{"pos",jp(pos)},{"material",material}});
-    }
-    clearRecord();
-  }catch(const Failure& e){
-    if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"||e.code=="cancelled"||e.code=="interrupted"||e.code=="state_write")throw;
-    progress("facility_cleanup_pending",{{"item",kind},{"pos",jp(pos)},{"code",e.code}});
-  }
-}
-void Engine::recoverTemporaryFacilities(){
-  const auto legacy=state.value("temporaryWorkbench",J());
-  if(!legacy.is_object()&&state.value("temporaryFacilities",J::object()).empty())return;
-  status();
-  if(legacy.is_object()&&legacy.value("dimension",std::string())==dimension){
-    auto& records=state["temporaryFacilities"];
-    const auto key=temporaryKey(dimension,"crafting_table");
-    if(!records.contains(key))records[key]={{"pos",legacy["pos"]},{"original","air"}};
-    state.erase("temporaryWorkbench");save();
-  }
-  reclaimTemporaryFacility("crafting_table",false);
-  reclaimTemporaryFacility("furnace",false);
-  // A nearby bare recess must be restored before ordinary work moves on.
-  const P feet=point(status()["pos"]);
-  for(std::string kind:{"crafting_table","furnace"}){
-    const auto pending=state.value("temporaryFacilities",J::object()).value(temporaryKey(dimension,kind),J());
-    if(!pending.is_object()||pending.value("original",std::string("air"))=="air")continue;
-    const P pos=point(pending["pos"]);
-    if(distance(feet,pos)<=4&&air(block(pos,true)))
-      throw Failure("facility_backfill_pending","临时工作站的开槽仍待回填",{{"item",kind},{"pos",jp(pos)}});
-  }
+  throw Failure("missing_facility","没有可达的 "+kind+"，先建造或指定工作区");
 }
 void Engine::reclaimWorkbench(){
-  reclaimTemporaryFacility("crafting_table",true);
+  auto temporary=state.value("temporaryWorkbench",J());
+  if(!temporary.is_object()||temporary.value("dimension",std::string())!=dimension)return;
+  P pos=point(temporary["pos"]);
+  // A bench adopted into a protected base is no longer a disposable station.
+  if(protectedAt(pos)){state.erase("temporaryWorkbench");save();return;}
+  if(distance(point(status()["pos"]),pos)>4)return;
+  if(name(block(pos,true))!="crafting_table"){state.erase("temporaryWorkbench");save();return;}
+  int before=count(inventory(),"crafting_table");
+  api("dig",{{"pos",jp(pos)},{"collect",true}});
+  if(!air(block(pos,true)))throw Failure("temporary_workbench_cleanup_failed","产物已合成，临时工作台尚未挖回",{{"pos",jp(pos)}});
+  if(count(inventory(),"crafting_table")<=before)collectDrops({{"types",J::array({"crafting_table"})},{"radius",5}});
+  bool recovered=count(inventory(),"crafting_table")>before;
+  progress("temporary_workbench_cleanup",{{"pos",jp(pos)},{"recovered",recovered}});
+  state.erase("temporaryWorkbench");save();
+}
+void Engine::reclaimFurnace(){
+  auto temporary=state.value("temporaryFurnace",J());
+  if(!temporary.is_object()||temporary.value("dimension",std::string())!=dimension)return;
+  P pos=point(temporary["pos"]);
+  // A furnace inside a registered workarea is part of the shelter/base. Keep
+  // it available for later batches instead of treating it as disposable.
+  if(protectedAt(pos)){
+    progress("furnace_reclaim_skipped",{{"pos",jp(pos)}, {"reason","protected_workarea"}});
+    state.erase("temporaryFurnace");save();return;
+  }
+  if(distance(point(status()["pos"]),pos)>4)return;
+  auto current=block(pos,true);
+  if(name(current)!="furnace"){
+    state.erase("temporaryFurnace");save();return;
+  }
+  int before=count(inventory(),"furnace");
+  api("dig",{{"pos",jp(pos)}, {"collect",true}});
+  if(!air(block(pos,true)))throw Failure("temporary_furnace_cleanup_failed","熔炼完成，但临时熔炉尚未挖回",{{"pos",jp(pos)}});
+  if(count(inventory(),"furnace")<=before)collectDrops({{"types",J::array({"furnace"})},{"radius",5}});
+  bool recovered=count(inventory(),"furnace")>before;
+  progress("temporary_furnace_cleanup",{{"pos",jp(pos)}, {"recovered",recovered}});
+  state.erase("temporaryFurnace");save();
 }
 J Engine::craft(std::string item,int requested,J table,bool reclaim){
   auto inv=inventory();J simulated=inv;simulated["items"]=inv.value("items",J::array());simulated.erase("held");simulated.erase("offhand");simulated.erase("armor");std::vector<std::pair<std::string,int>> steps;J missing=J::array();std::set<std::string> active;
@@ -277,21 +155,6 @@ J Engine::craft(std::string item,int requested,J table,bool reclaim){
   std::function<bool(std::string,int)> plan=[&](std::string product,int wanted){int have=count(simulated,product);if(have>=wanted)return true;int deficit=wanted-have;if(active.count(product)){missing.push_back({{"item",product},{"need",deficit},{"available",have},{"reason","recipe_cycle"}});return false;}active.insert(product);J pre;try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){active.erase(product);missing.push_back({{"item",product},{"need",deficit},{"available",have},{"reason",e.code}});return false;}
     for(auto it=pre["needs"].begin();it!=pre["needs"].end();++it){std::string ingredient=it.key();int required=it.value().get<int>();if(count(simulated,ingredient)<required)plan(ingredient,required);}
     try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){pre={{"missing",J::array({J{{"item",product},{"need",deficit},{"available",count(simulated,product)},{"reason",e.code}}})}};}
-    // Producing one ingredient can consume inventory that was already
-    // planned for a sibling ingredient. For example, a wooden pickaxe needs
-    // three planks and two sticks. If one stick is already carried, making
-    // the second stick consumes two of those planks, so the original plank
-    // plan must be re-evaluated and topped up from logs before rejecting it.
-    for(int repair=0;repair<8&&!pre.value("missing",J::array()).empty();repair++){
-      bool progressed=false;
-      for(const auto& lack:pre["missing"]){
-        std::string ingredient=lack.value("item",std::string());int required=lack.value("need",0);
-        if(ingredient.empty()||required<1)continue;int before=count(simulated,ingredient);
-        if(plan(ingredient,required)&&count(simulated,ingredient)>before)progressed=true;
-      }
-      if(!progressed)break;
-      try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){pre={{"missing",J::array({J{{"item",product},{"need",deficit},{"available",count(simulated,product)},{"reason",e.code}}})}};}
-    }
     if(!pre.value("missing",J::array()).empty()){for(auto lack:pre["missing"])missing.push_back(lack);active.erase(product);return false;}
     for(auto it=pre["needs"].begin();it!=pre["needs"].end();++it)adjust(it.key(),-it.value().get<int>());adjust(product,pre.value("produced",deficit));steps.push_back({product,deficit});active.erase(product);return true;};
   // requested is an additional quantity. The DAG's internal wanted value is
@@ -299,42 +162,16 @@ J Engine::craft(std::string item,int requested,J table,bool reclaim){
   const int targetTotal=count(simulated,item)+requested;
   J originalInventory=simulated,rootRecipe=recipes(item,requested,simulated);bool planned=plan(item,targetTotal);
   if(!planned||!missing.empty()){J preflight={{"item",item},{"requested",requested},{"steps",J::array()},{"missing",missing}};for(auto& step:steps)preflight["steps"].push_back({{"item",step.first},{"count",step.second}});progress("preflight",preflight);throw Failure("missing_ingredients","配方 DAG 从原料到成品仍有缺口；未调用 /craft",preflight);}
-  bool tableAvailable=false;P tablePosition{};
-  if(rootRecipe.value("table",false)){
-    try{
-      J station=J::object();if(!table.is_null())station["target"]=table;
-      tablePosition=facility("crafting_table",station);tableAvailable=true;
-    }catch(const Failure&e){if(e.code!="missing_facility")throw;}
-  }
+  bool tableAvailable=false;if(rootRecipe.value("table",false)){try{facility("crafting_table",J::object());tableAvailable=true;}catch(const Failure&e){if(e.code!="missing_facility")throw;}}
   if(rootRecipe.value("table",false)&&!tableAvailable&&count(originalInventory,"crafting_table")<1){simulated=originalInventory;steps.clear();missing=J::array();active.clear();planned=plan("crafting_table",1)&&plan(item,targetTotal);}
   J preflight={{"item",item},{"requested",requested},{"steps",J::array()},{"missing",missing}};for(auto& step:steps)preflight["steps"].push_back({{"item",step.first},{"count",step.second}});progress("preflight",preflight);
   if(!planned||!missing.empty())throw Failure("missing_ingredients","配方 DAG 从原料到成品仍有缺口；未调用 /craft",preflight);
   const bool stationAvailable=tableAvailable;
-  auto craftSingle=[&](const std::string& product,int amount){
-    auto beforeInv=inventory();auto single=recipes(product,amount,beforeInv);
-    if(!single["missing"].empty())throw Failure("missing_ingredients","合成依赖的材料已变化，未调用 /craft",single);
-    P stationPosition=tablePosition;
-    if(single.value("table",false)&&!tableAvailable){
-      J targetTable=J::object();if(!table.is_null())targetTable["target"]=table;
-      try{stationPosition=facility("crafting_table",targetTable);}
-      catch(const Failure&e){if(e.code!="missing_facility")throw;
-      if(count(inventory(),"crafting_table")<1)craft("crafting_table",1);
-      P feet=point(status()["pos"]);
-      try{placeFacility("crafting_table",add(feet,{1,0,0}),true);}
-      catch(const Failure& failure){
-        if(failure.code!="missing_facility_space")throw;
-        throw Failure("temporary_workbench_unavailable","附近没有可安全使用的临时工作台位置；未调用目标合成",failure.details);
-      }
-      stationPosition=facility("crafting_table",J::object());
-      }
-    }
-    J params={{"item",product},{"count",amount}};
-    if(single.value("table",false))params["table"]=jp(stationPosition);
-    int before=count(inventory(),product);J result=api("craft",params);
-    int gained=count(inventory(),product)-before;
-    if(gained<amount)throw Failure("craft_incomplete","合成未达到请求数量",{{"item",product},{"gained",gained},{"requested",amount},{"result",result}});
-    return gained;
-  };
+  auto craftSingle=[&](const std::string& product,int amount){auto beforeInv=inventory();auto single=recipes(product,amount,beforeInv);if(!single["missing"].empty())throw Failure("missing_ingredients","合成依赖的材料已变化，未调用 /craft",single);if(single.value("table",false)){J targetTable=J::object();if(!table.is_null())targetTable["target"]=table;try{facility("crafting_table",targetTable);}catch(const Failure&e){if(e.code!="missing_facility")throw;
+      if(count(inventory(),"crafting_table")<1)craft("crafting_table",1);P feet=point(status()["pos"]);std::vector<P> spots;for(int dy:{0,1,-1})for(int radius=1;radius<=4;radius++)for(auto d:dirs)spots.push_back(add(feet,{d[0]*radius,dy,d[2]*radius}));std::stable_sort(spots.begin(),spots.end(),[&](P a,P b){auto score=[&](P q){return std::abs(q[1]-feet[1])*3+distance(feet,q);};return score(a)<score(b);});bool placed=false;
+      for(P q:spots){if(q==feet||q==add(feet,{0,1,0}))continue;P floor=add(q,{0,-1,0});if(!support(block(floor,true)))continue;auto cell=block(q,true);if(!air(cell)){if(protectedAt(q)||!terrain(cell)||important(cell)||!cell.value("diggable",true))continue;try{tool(false,name(cell));dig(q,true);}catch(const Failure&failure){if(failure.code=="dead"||failure.code=="survival_priority")throw;continue;}if(!air(block(q,true)))continue;}try{place(q,"crafting_table");state["temporaryWorkbench"]={{"pos",jp(q)},{"dimension",dimension}};save();placed=true;break;}catch(const Failure&failure){if(failure.code=="dead"||failure.code=="survival_priority")throw;}}
+      if(!placed)throw Failure("temporary_workbench_unavailable","附近没有可见且有支撑面的工作台位置；未调用目标合成");}}
+    int before=count(inventory(),product);J result=api("craft",{{"item",product},{"count",amount}});int gained=count(inventory(),product)-before;if(gained<amount)throw Failure("craft_incomplete","合成未达到请求数量",{{"item",product},{"gained",gained},{"requested",amount},{"result",result}});return gained;};
   J crafted=J::array();for(auto& step:steps){if(step.first=="crafting_table"&&stationAvailable)continue;craftSingle(step.first,step.second);crafted.push_back({{"item",step.first},{"count",step.second}});}if(reclaim)reclaimWorkbench();return {{"crafted",item},{"requested",requested},{"steps",crafted},{"preflight",preflight}};
 }
 J Engine::workshop(const J& p){
@@ -398,19 +235,7 @@ J Engine::workshop(const J& p){
   }
   bool resume=batch.is_object()&&!batch.value("complete",true)&&batch.value("input",std::string())==input&&batch.value("requested",0)==n;
   int targetOutput=resume?batch.value("targetOutput",before+n):before+n;
-  const auto temporaryKeyForFurnace=temporaryKey(dimension,"furnace");
-  auto ownedFurnace=state.value("temporaryFacilities",J::object()).value(temporaryKeyForFurnace,J());
-  const bool temporaryFurnace=ownedFurnace.is_object()&&point(ownedFurnace["pos"])==pos;
-  if(temporaryFurnace)state["temporaryFacilities"][temporaryKeyForFurnace]["cleanup"]=false;
   batch={{"input",input},{"output",output},{"requested",n},{"targetOutput",targetOutput},{"complete",false},{"pos",jp(pos)}};save();
-  auto finishSmelt=[&](){
-    batch["complete"]=true;
-    if(temporaryFurnace)state["temporaryFacilities"][temporaryKeyForFurnace]["cleanup"]=true;
-    save();
-    const int received=count(inventory(),output)-before;
-    if(temporaryFurnace)reclaimTemporaryFacility("furnace",true);
-    return J{{"smelted",output},{"received",received},{"resumed",resume},{"pos",jp(pos)}};
-  };
   auto takeSection=[&](std::string section,std::string item,int amount){if(item.empty()||amount<1)return;int previous=count(inventory(),item);api("windowAct",{{"target",target},{"ops",J::array({J{{"op","take"},{"from",section},{"item",item},{"count",amount}}})}});if(count(inventory(),item)-previous<amount)throw Failure("transfer_incomplete","熔炉清理物品未完整入包",{{"item",item},{"section",section}});};
   // Old products and incompatible input are local maintenance, not a reason
   // for Distribution to build another furnace or replay the whole task.
@@ -421,7 +246,7 @@ J Engine::workshop(const J& p){
   for(auto a:view.value("sections",J::object()).value("output",J::array()))takeSection("output",name(a),a.value("count",0));
   inv=inventory();
   int remaining=std::max(0,targetOutput-count(inv,output));
-  if(!remaining)return finishSmelt();
+  if(!remaining){batch["complete"]=true;save();reclaimFurnace();return {{"smelted",output},{"received",count(inv,output)-before},{"resumed",resume}};}
   int existing=sectionCount(view,"input",input),loadN=std::max(0,remaining-existing);
   if(count(inv,input)<loadN)throw Failure("missing_ingredients","入炉前原料不足",{{"item",input},{"need",loadN},{"available",count(inv,input)},{"alreadyLoaded",existing}});
   auto burnTicks=[](const std::string& item){if(item=="coal"||item=="charcoal")return 1600;if(item=="coal_block")return 16000;if(item=="stick")return 100;if(ends(item,"_log")||ends(item,"_wood")||ends(item,"_planks"))return 300;return 0;};
@@ -449,6 +274,6 @@ J Engine::workshop(const J& p){
     // burning furnace is still working; do not turn normal ticks into errors.
     progress("smelt",{{"completed",n-remaining},{"total",n},{"remainingMs",remaining*10000},{"pos",jp(pos)}});std::this_thread::sleep_for(std::chrono::seconds(2));
   }
-  return finishSmelt();
+  batch["complete"]=true;save();reclaimFurnace();return {{"smelted",output},{"received",count(inventory(),output)-before},{"resumed",resume},{"pos",jp(pos)}};
 }
 }

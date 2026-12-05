@@ -24,6 +24,7 @@ export const SCRIPT_CATALOG = {
   build_enchanting_area: { bookshelves: 15, optional: true, maxRuntimeMs: 180000 },
   enchant_equipment: { minLevel: 30, optional: true, maxRuntimeMs: 180000 },
   chop_tree: { targetCount: 32, radius: 24, exploreSteps: 6, finishTree: false, note: "在主世界地表启动。targetCount 是背包总数，到量收柱结束；明确需要整树时才设 finishTree:true" },
+  collect_seeds: { radius: 10, maxGrass: 12, note: "有界挖掘附近短草/高草，获得小麦种子后停止" },
   mine_vein: { types: ["iron_ore", "deepslate_iron_ore"], targetCount: 16, note: "targetCount按掉落物背包总数计算；不要只为向上挖掘采集垫脚石" },
   collect_drops: { types: ["raw_iron"], radius: 6 },
   fishbone_mine: { laneId: "1", stopWhen: ["lane_complete", "danger", "no_tool", "inventory_full"] },
@@ -31,6 +32,7 @@ export const SCRIPT_CATALOG = {
   move_to: { target: [0, 64, 0], construct: false }, route_navigate: { to: "家", construct: false },
   navigation_recover: { target: [0, 64, 0] }, bridge_to: { target: [0, 64, 0], material: "cobblestone" },
   pillar: { height: 3, material: "cobblestone" }, place: { item: "torch", pos: [0, 64, 0], note: "临时工作台和熔炉使用 workshop 自动回收与回填" },
+  interact: { pos: [0, 64, 0], item: "wooden_hoe" },
   workshop: { mode: "craft|smelt|store|take", items: [{ item: "stick", count: 8 }] },
   discard_items: { items: [{ item: "cobbled_deepslate", count: 64 }] },
   craft: { item: "crafting_table", count: 1 }, equip: { item: "iron_sword", slot: "hand" },
@@ -67,11 +69,12 @@ export function normalizeNativePlan(raw) {
   return { planId: `native-${randomUUID()}`, rationale: String(raw.rationale || ""), priorities: raw.priorities || [], tasks, createdAt: Date.now() };
 }
 export class NativeDistribution {
-  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", isChatEnabled = () => false, earlyGame = false }) {
+  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", isChatEnabled = () => false, earlyGame = false, programmaticOnly = false }) {
     Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.lastNavigationRecovery = null;this.saving = Promise.resolve();
     // Emergency scripts borrow the executor, but never own the ordinary
     // work continuation. Keep the interrupted resource job across restarts.
     this.earlyGame = earlyGame;
+    this.programmaticOnly = programmaticOnly;
     this.localFailures = new Map();
     this.exhaustedResourceSearches = new Map();
     this.observedStatus = null;
@@ -312,17 +315,38 @@ export class NativeDistribution {
       }
     }
     if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation &&
-        (!this.warningBlocked || this.warningBlocked.code === "resource_unavailable")) {
+        (!this.warningBlocked || this.warningBlocked.code === "resource_unavailable" || this.programmaticOnly)) {
       for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
       const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()), avoidExhaustedSearch);
       if (task) {
         const plan = normalizeNativePlan({ rationale: task.title, priorities: [task.title], tasks: [{ ...task, id: "early-game" }] });
         plan.localPolicy = true;
+        if (this.programmaticOnly) plan.programmaticOnly = true;
         this.currentPlan = plan;
         this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", localPolicy: true } });
         await this.persist();
         return plan;
       }
+    }
+    // In the native runtime, an empty local plan is a deliberate result. Do
+    // not fall through to the model after a failed action or an exhausted
+    // local policy: that turns transient geometry/tool failures into an
+    // unbounded model-retry loop. Authoritative continuations above remain
+    // eligible and are resumed by the normal continuation path below.
+    if (this.programmaticOnly && (nextTask || !hasAuthoritativeContinuation)) {
+      const plan = normalizeNativePlan({
+        rationale: this.lastFailure
+          ? `本地规则暂时无法安全恢复 ${this.lastFailure.error?.code || "当前动作"}，等待新的环境变化`
+          : "当前没有可由本地规则安全执行的任务，等待新的环境变化",
+        priorities: ["等待新的环境观测"],
+        tasks: []
+      });
+      plan.localPolicy = true;
+      plan.programmaticOnly = true;
+      this.currentPlan = plan;
+      this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", localPolicy: true, programmaticOnly: true } });
+      await this.persist();
+      return plan;
     }
     if (this.warningRetryAt > Date.now() && !hasAuthoritativeContinuation && !repair) return { planId: `hold-warning-${this.warningFailureCount}`, rationale: "等待下一次修复分发", tasks: [], createdAt: Date.now(), noThink: true };
     if (this.warningBlocked) {

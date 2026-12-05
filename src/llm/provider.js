@@ -10,7 +10,7 @@ const STRATEGIC_SYSTEM_PROMPT = `你是 Minecraft 生存智能体的 Strategic �
 Strategy 只在开局和阶段变化时生成，不设固定周期轮询。工作期间由自动化脚本持续推进，Strategy 不输出逐块动作；已进入更高工具等级即视为低等级工具需求满足。
 ${OPTIONAL_ENCHANTING_STRATEGY_RULE}
 最新用户目标与debugHints优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
-主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→就地使用临时工作台和熔炉，用后回收并回填→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。安全、食物、白天/夜间风险可调整执行时机，但不要擅自改变阶段依赖。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
+主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→就地使用临时工作台和熔炉，用后回收并回填→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。夜间不在地表游荡或继续暴露采集：已有工具且能安全到达地下工作面时继续采矿，利用夜晚推进；尚无工具或安全下行路线时先回到已验证的遮蔽处，完成能在遮蔽处进行的合成准备并等待安全下行条件，不要站在刷怪区反复重生。夜间规则不能打断已经安全的地下长任务。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
 用户任务在 layer_context.mission 中；若有该任务，只规划完成清单和安全路线，不提前进入下界。局部空间信息在 layer_context.spatial，用它判断路线风险，不能将某类方块数量误当地图。
 背包中拥有更高级工具时，低级工具要求视为已满足，不要回头制作或采集低级工具。
 Strategy 仅由开局和阶段变化触发。记忆中的旧报错只描述当时的局部失败，不构成永久禁用 fishbone_mine、route_navigate 或 staircase 的理由。工具已修复、坐标或环境变化后，根据当前实测结果使用长自动化脚本，不要退化为每次1到3格的模型调度；普通中距移动约8到10格。
@@ -20,7 +20,7 @@ JSON 格式：{"mission":"长期使命","horizon":"阶段时间跨度","objectiv
 const CONTINUITY_RULE = "任务连续性：layer_context.taskContinuity.mode 为 continue_and_improve 时，继承 activeTask 的 id、title、goal，只改进尚未执行的动作。参考 execution.completedActions/currentAction，避免重做已完成或正在做的步骤。移动和采集进度不是切换任务的理由。发生新危险、任务失败、目标失效或收到新的人工提示时可重新评估。";
 const OPTIONAL_ENCHANTING_RULE = "附魔是可选分支：优先复用 layer_context.visibleBlocks.facilities 中已观测的附魔台和书架；长时间材料不足或设施不可达时保留已完成部分并结束，书架和剩余附魔可以放弃，不得阻塞资源采集、采矿或生存主线。";
 
-const SYSTEM_PROMPT = `你是 Minecraft 生存智能体的短期 Distribution 层。只返回合法 JSON，不要输出 Markdown。
+const SYSTEM_PROMPT = chatEnabled => `你是 Minecraft 生存智能体的短期 Distribution 层。只返回合法 JSON，不要输出 Markdown。
 ${NAVIGATION_RECOVERY_RULE}
 ${COMBAT_DISTANCE_RULE}
 ${OPTIONAL_ENCHANTING_RULE}
@@ -31,10 +31,10 @@ ${CONTINUITY_RULE}
 columns.stairCandidate.standAt 是候选站立坐标，dig 是仍需清理的障碍；若 stepUpWalkable 已成立先走该台阶。向下施工必须使用 staircase_down 或明确 direction="down" 的几何：下一落脚列的 feet/head/额外净空必须低于当前脚部 Y，不能把当前脚部以上的 Y-1/Y-2 方块当作“下行”障碍。任何名为 down/descend 的任务都必须以实际 status.pos 重新计算目标；执行后实际脚部 Y 未下降就停止并重新观察。向上施工同理只能使用 staircase_up 或明确 direction="up"。离开地下以真实高度提升和接近地表据点衡量进展，禁止反复在同一小段通路左右往返。长期计划和旧记忆中的历史失败门槛已取消；可直接调用施工技能，以当前目标、支撑和净空检查决定是否施工。
 若 layer_context.mission 存在，优先完成其 missing 清单；资源足够的项目不再采集，不能提前进入下界。
 JSON 格式：{"rationale":"简短决策摘要","priorities":["优先级"],"tasks":[{"id":"任务ID","title":"任务名","goal":"目标","actions":[{"type":"动作名","params":{}}],"maxAttempts":数字}],"delegation":[{"role":"角色","objective":"子智能体目标","priority":数字}]}。
-允许的动作：move_to、route_navigate、dig、mine_continuous、dig_many、dig_nearest、place、interact、use_item、attack、shoot、craft、window_view、window_act、equip、posture、dismount、drop、navigation_recover、bridge_to、ladder_climb、staircase_down、staircase_up、flatten_area。暂时不要聊天，也不要生成 chat 动作。
+允许的动作：move_to、route_navigate、dig、mine_continuous、dig_many、dig_nearest、place、interact、use_item、attack、shoot、craft、window_view、window_act、equip、posture、dismount、drop、navigation_recover、bridge_to、ladder_climb、staircase_down、staircase_up、flatten_area。${chatEnabled ? "聊天开关已开启，且 scriptCatalog 中提供 chat 时，可以用短消息与玩家沟通；禁止以斜线开头或发送指令，并遵守每项脚本提示。" : "聊天开关关闭，严禁生成 chat 动作。"}
 高自动化主力动作还有 chop_tree、mine_vein、fishbone_mine。砍树提交一个 chop_tree，targetCount 是当前背包原木总目标。采集已暴露指定矿脉用 mine_vein，targetCount 是背包中对应矿物掉落物的总目标，不是新增数量；例如已有2个raw_iron、还缺1个，应传targetCount=3，不能传1（会立即视为完成）。鱼骨矿道调用只需传 laneId（矿道编号）和 stopWhen（退出条件）；不指定矿种、数量目标或时间预算，长度和支巷间距由脚本内部默认参数控制。C++ 固定矿道起点、方向与总长度，先完成并记录约32格主道区段，再按固定坐标完成该区段支巷，之后继续延伸同一主道；中断时先恢复未完成支巷，不另开矿道；沿途发现任何矿物都先挖当前范围内可安全触及的矿物，扫完后回到原巷坐标继续。脚本独占普通动作队列，期间不接受分发插队、不切换任务。stopWhen 支持 lane_complete、danger、no_tool、inventory_full；危险、无工具和背包满始终是硬退出条件。只有 stopReason=resume_required 才允许同一矿道续跑；danger 交给 Tac，no_tool/inventory_full 停止等待重新分发。鱼骨巷道净空严格两格（脚部与头部），不得挖第三格；进度保存主道、支巷端点和当前坐标。鱼骨脚本不自动下到指定Y；下矿另行调用阶梯技能。阶梯上下挖掘会自动扫描下一步和两侧近矿，采集后回填侧壁，不要再为同一阶梯单独插入逐块挖矿或回填动作。不要给脚本内部逐块挖掘生成LLM动作。
 move_to 默认检查支撑与脚/头两格净空，并在等价落脚点中优先选择与当前位置Y相同或相近者；精确施工坐标可用 exact:true 禁止替换。craft.count 是期望产物数量，火把/木棍每次配方产出4个，脚本会向上取整计算原料，不用把count当成配方次数；材料检查由本地代码完成，不伪造 requirements/materials 绕过。
-equip 参数必须严格使用 {"item":"物品名称","slot":"hand|off-hand|head|torso|legs|feet"}。slot 是装备栏位名称，不是背包 slot 数字；不要把 inventory.items[].slot（例如 33）填入 equip.slot。主手用 hand，盾牌用 off-hand，头盔/胸甲/护腿/靴子分别用 head/torso/legs/feet。已在目标装备栏里的物品无需重复装备；workshop craft 的 total=true 也包含已穿戴的同名盔甲。collect_drops 可按 types 物品名和 radius 补收近处掉落物；砍树已自动补收原木，不用为每块原木另发拾取任务。合成与熔炼使用 workshop，脚本负责放置、回收临时设施并回填开槽。采集受阻时只通过脚本尝试安全短通道。
+equip 参数必须严格使用 {"item":"物品名称","slot":"hand|off-hand|head|torso|legs|feet"}。slot 是装备栏位名称，不是背包 slot 数字；不要把 inventory.items[].slot（例如 33）填入 equip.slot。主手用 hand，盾牌用 off-hand，头盔/胸甲/护腿/靴子分别用 head/torso/legs/feet。已在目标装备栏里的物品无需重复装备；workshop craft 的 total=true 也包含已穿戴的同名盔甲。collect_drops 可按 types 物品名和 radius 补收近处掉落物；砍树已自动补收原木，不用为每块原木另发拾取任务。合成与熔炼使用 workshop，脚本自动放置、回收临时设施并回填开槽。采集被地形阻挡时脚本会尝试安全的短通道，拒绝液体与未知地形。
 剑、斧、镐等武器/工具必须留在主手，禁止把它们装备到 off-hand 来尝试空手挖掘、绕过附魔解析或其他接口错误；旧记忆中的副手工具试验不能沿用。enchantments is not iterable 等 internal 错误属于接口内部故障，记录并停止同类失败操作，不能由装备切换假称已修复。
 用户数据中的 layer_context 是当前周围环境的权威摘要，包含位置、维度、生命、饥饿、危险、附近实体、可见方块、背包、进度和近期事件，也可能包含可复用的 routeMemory 锚点和路线、StrategyMemory 的短期事实，以及 memoryArchive 的长期经验和归档窗口观察。先全面分析环境，再突出危险和对当前工作的关键信息。优先复用 memory.facts 和 memoryArchive.entries 中仍然有效的窗口观察，不要无理由重复查看同一个箱子；如果长期记忆记录了相同窗口的内容，只有目标、坐标或物品状态明显变化时才再次 window_view。箱子、熔炉、工作台、附魔台、村民等带窗口目标禁止使用 interact；查看窗口使用 window_view，取放或选择物品使用 window_act。
 layer_context.inventoryQuickReference 是 C++ 根据本轮实际 inventory 计算的材料速查表，列出石料、铁锭/矿/粗铁、木材、煤/木炭、背包中各类工具最高等级、当前主副手/盔甲及部分合成上限。优先依据原料实际数量决定下一步，不要仅凭合成上限认定已有工具；若该字段缺失才回退查看 inventory 原始列表。layer_context.craftingTree 是早期阶段配方 DAG 和按目标展开的合成树；先看 targets[].ok、targets[].missing 和 tree 判断材料是否够，缺口存在时先安排相应采集/熔炼，再安排 workshop craft，不要盲目重复合成。
@@ -77,7 +77,7 @@ export class OpenAICompatibleProvider {
     this.budget = new SessionBudget({ sessionFile, ledgerFile });
   }
 
-  async complete(layer, system, request, temperature, { timeoutMs = this.timeoutMs, noThink = false } = {}) {
+  async complete(layer, system, request, temperature, { timeoutMs = this.timeoutMs, noThink = false, signal } = {}) {
     if (!this.baseUrl || !this.apiKey || !this.model) {
       const missing = [!this.baseUrl && "模型地址", !this.apiKey && "API Key", !this.model && "模型名称"].filter(Boolean);
       throw Object.assign(new Error(`模型配置不完整：缺少${missing.join("、")}。请在启动控制中补充并点击启动以应用配置`), { code: "llm_not_configured" });
@@ -91,6 +91,9 @@ export class OpenAICompatibleProvider {
       const outputLimit = layer === "tac" ? 512 : layer === "reflection" ? 1400 : layer === "strategic" ? 2200 : 3000;
       const budgetTicket = this.budget.reserve(layer, conversation.messages, outputLimit);
       const controller = new AbortController();
+      const abortFromCaller = () => controller.abort();
+      if (signal?.aborted) abortFromCaller();
+      else signal?.addEventListener("abort", abortFromCaller, { once: true });
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       const startedAt = Date.now();
       this.onTrace({ type: "llm-request", provider: layer, model: this.model, request, conversation: { retainedTurns: conversation.retainedTurns, compacted: conversation.compacted } });
@@ -112,30 +115,35 @@ export class OpenAICompatibleProvider {
         return result;
       } catch (error) {
         const failure = error?.name === "AbortError" && controller.signal.aborted
-          ? Object.assign(new Error(`${layer} 模型请求超时（${Math.round(timeoutMs / 1000)} 秒），已取消`), { code: "llm_timeout" })
+          ? signal?.aborted
+            ? Object.assign(new Error(`${layer} 模型请求已取消`), { code: "llm_cancelled" })
+            : Object.assign(new Error(`${layer} 模型请求超时（${Math.round(timeoutMs / 1000)} 秒），已取消`), { code: "llm_timeout" })
           : error;
         this.onTrace({ type: "llm-error", provider: layer, error: { message: failure.message, code: failure.code }, durationMs: Date.now() - startedAt });
         throw failure;
-      } finally { clearTimeout(timeout); }
+      } finally { clearTimeout(timeout); signal?.removeEventListener("abort", abortFromCaller); }
     });
     this.inFlight.set(layer, pending);
     try { return await pending; }
     finally { if (this.inFlight.get(layer) === pending) this.inFlight.delete(layer); }
   }
 
-  createPlan({ context, activePlan }) {
-    return this.complete(this.providerName, SYSTEM_PROMPT, { layer: "distribution", layer_context: context, activePlan }, 0.2);
+  createPlan({ context, activePlan, chatEnabled = false, signal }) {
+    return this.complete(this.providerName, SYSTEM_PROMPT(chatEnabled), { layer: "distribution", layer_context: context, activePlan }, 0.2, { signal });
   }
-  createAutomationPlan({ context, activePlan, noThink = false }) {
-    return this.complete("distribution", QWEN_DISPATCH_REFERENCE, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink });
+  createAutomationPlan({ context, activePlan, noThink = false, chatEnabled = false, signal }) {
+    const system = QWEN_DISPATCH_REFERENCE + (chatEnabled
+      ? "\n游戏聊天已由 GUI 授权，只可用目录中的 chat 脚本。"
+      : "\nGUI 游戏聊天开关已关闭，严禁输出或调用 chat。");
+    return this.complete("distribution", system, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink, signal });
   }
-  createStrategy({ context, activePlan, distribution = null }) {
-    return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15);
+  createStrategy({ context, activePlan, distribution = null, signal }) {
+    return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15, { signal });
   }
-  createTactics({ context, combat = false }) {
-    return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000 });
+  createTactics({ context, combat = false, signal }) {
+    return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000, signal });
   }
-  createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null }) {
+  createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null, signal }) {
     const system = `你是 Minecraft Agent 的 Reflection 层。请用中文总结经验教训，返回合法 JSON，格式为 {"document":"Markdown 文档","lessons":["经验"],"nextHints":["提示"]}。
 只根据给定事件、observed实测状态和已有记忆判断成功与失败。observed里的库存和装备是最近实测证据，即使长脚本尚未返回，也可据此确认已经取得的资源；反之动作成功不能证明库存增加。不能把 API 格式错误、目标尚未到达或背包未变化说成成功。空间判断应区分脚部坐标、支撑、头部和额外净空；不得从方块数量推断可行走通路。发现相同错误重复时明确建议停止该参数并重新观察。保留仍然有效的经验，不重复粘贴全部历史，不输出隐藏推理。`;
     const compact = events.slice(-80).map(item => ({ at: item.at, type: item.type, layer: item.layer, label: item.label, detail: item.detail, action: item.action, error: item.error, durationMs: item.durationMs }));
@@ -143,7 +151,7 @@ export class OpenAICompatibleProvider {
     for (const item of environment?.inventory?.items || []) stock[item.name] = (stock[item.name] || 0) + (Number(item.count) || 0);
     const status = environment?.status || {};
     const observed = environment ? { at: environment.observedAt, position: status.pos, health: status.health, food: status.food, alive: status.alive, busy: status.busy, stock, held: status.held || environment.inventory?.held, armor: environment.inventory?.armor, offhand: environment.inventory?.offhand, emptySlots: environment.inventory?.empty_slots } : null;
-    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, hints: hints.slice(-30), currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1);
+    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, hints: hints.slice(-30), currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1, { signal });
   }
 }
 

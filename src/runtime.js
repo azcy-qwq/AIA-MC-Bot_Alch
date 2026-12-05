@@ -3,6 +3,7 @@ import { assertCredentials, loadConfig } from "./config.js";
 import { EventBus } from "./core/events.js";
 import { WorldModel } from "./core/world-model.js";
 import { OpenAICompatibleProvider } from "./llm/provider.js";
+import { AIProvider } from "./llm/ai-provider.js";
 import { StrategicEngine } from "./strategy/strategic-engine.js";
 import { NativeBridge } from "./native/bridge.js";
 import { NativeExecutor } from "./native/executor.js";
@@ -32,35 +33,67 @@ export async function runDeathRecovery(executor, death) {
 }
 
 export function createRuntime({ config = loadConfig(), api, strategyProvider, eventBus = new EventBus() } = {}) {
-  const client = api || new Agent(config.api.username, config.api.password, { baseUrl: config.api.baseUrl });
+  config.chat ||= { enabled: false };
+  const client = api || new Agent(config.api.username, config.api.password, { baseUrl: config.api.baseUrl, gameUsername: config.api.gameUsername });
   const worldModel = new WorldModel(client, { observationIntervalMs: config.intervals.observationMs });
   const routes = new RouteMemory({ filePath: config.routes?.filePath || "data/routes.json" });
-  const bridge = new NativeBridge({ api: client, executable: config.native?.executable, stateFile: config.native?.stateFile || "data/native-state.json", imports: Object.fromEntries(routes.anchors), onApi: data => {
+  const bridge = new NativeBridge({ api: client, executable: config.native?.executable, stateFile: config.native?.stateFile || "data/native-state.json", imports: Object.fromEntries(routes.anchors), isChatEnabled: () => Boolean(config.chat.enabled), onApi: data => {
     const current = executor?.running;
     eventBus.emit("native-api", { ...data, planId: current?.planId || null, taskId: current?.task?.id || null, source: current?.source || "C++ 自动化", parentAction: current?.action || null });
   } });
   const executor = new NativeExecutor({ bridge, eventBus });
   const llm = new OpenAICompatibleProvider({ ...config.llm, ...config.sessionBudget, onTrace: trace => eventBus.emit("llm-trace", trace) });
-  const provider = strategyProvider || llm;
+  const provider = new AIProvider(strategyProvider || llm, {
+    fallbackProvider: llm,
+    onTrace: trace => eventBus.emit("ai-provider-trace", trace)
+  });
   const memory = new StrategyMemory({ filePath: config.memory?.filePath || "data/strategy-memory.json" });
   const archive = new MemoryArchive({ filePath: config.memoryArchive?.filePath || "data/memory-archive.json", eventBus });
   const progressLedger = new ProgressLedger({ filePath: config.progress?.filePath || "data/progress-state.json" });
   const progressSnapshot = () => progressLedger.snapshot();
   const inventoryBrief = inventory => bridge.inventoryBrief(inventory);
   const strategy = new StrategicEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minReplanMs: config.intervals.strategicMinReplanMs || STRATEGIC_INTERVAL_MS, routeMemory: routes, memory, memoryArchive: archive, inventoryBrief, filePath: config.runtimeState?.filePath || "data/runtime-state.json" });
-  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", earlyGame: config.earlyGame !== false });
-  const reflection = new ReflectionEngine({ provider: llm, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
+  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", isChatEnabled: () => Boolean(config.chat.enabled), earlyGame: config.earlyGame !== false, programmaticOnly: config.distribution?.programmaticOnly !== false });
+  const reflection = new ReflectionEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
-  let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null;
+  let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null, lastChatReportAt = 0;
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
-  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: provider.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
+  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: llm.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
   const input = () => ({ environment: worldModel.latest, events: [...(debugStore.snapshot().timeline || []), ...(debugStore.snapshot().toolCalls || [])], hints: distribution.debugHints, currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: archive.snapshot() });
   const waitReady = async () => { for (let i = 0; i < 90; i++) { try { const s = (await client.status()).result;if(s?.ready&&s.alive)return s; } catch {} await new Promise(r => setTimeout(r, 1000)); } throw new Error("等待 Agent 就绪超时"); };
+  const reportProgressInGame = async (message, source) => {
+    if (!config.chat.enabled || typeof client.chat !== "function") return;
+    const now = Date.now();
+    if (now - lastChatReportAt < 15000) return;
+    const text = `[${config.api.username || "Bot"}] ${String(message).replace(/[\r\n]+/g, " ")}`.slice(0, 100);
+    if (text.trimStart().startsWith("/")) return;
+    lastChatReportAt = now;
+    try {
+      const response = await client.chat(text);
+      if (response?.ok === false) throw Object.assign(new Error(response.error?.message || "聊天 API 调用失败"), { code: response.error?.code });
+      eventBus.emit("chat-report", { sent: true, text, source, at: Date.now() });
+    } catch (error) {
+      eventBus.emit("chat-report", { sent: false, text, source, error: { code: error.code, message: error.message }, at: Date.now() });
+    }
+  };
+  const offChatTaskEnd = eventBus.on("action-end", data => {
+    if (!data.taskLast || ["tac", "death-recovery"].includes(data.source)) return;
+    reportProgressInGame(`进度：完成${data.task?.title || data.action?.type || "当前任务"}`, "task-complete");
+  });
+  const offChatTaskFailure = eventBus.on("action-error", data => {
+    if (["tac", "death-recovery"].includes(data.source)) return;
+    reportProgressInGame(`进度：${data.task?.title || data.action?.type || "当前任务"}受阻，正在恢复`, "task-error");
+  });
+  const offChatWorkProgress = eventBus.on("action-progress", data => {
+    if (!config.chat.enabled || !["fishbone_mine", "explore_cave", "chop_tree"].includes(data.action?.type)) return;
+    const progress = data.progress || {};
+    if (!progress.phase || Date.now() - lastChatReportAt < 180000) return;
+    reportProgressInGame(`进度：${data.task?.title || data.action.type}进行中（${progress.phase}）`, "long-task-progress");
+  });
   const runDistribution = async (nextTask = false, allowBusy = false, speculative = false, repair = false) => {
     if (stopped || !active || tacBusy || deathEvent || deathRecovery || (!allowBusy && (executor.busy || executor.queueLength))) return;
-    if(distribution.modelBlocked?.code==="llm_budget_exhausted"||Date.now()<(distribution.modelBlocked?.retryAt||0))return;
     if (distribution.lastFailure?.error?.code === "api_compatibility_unresolved" && !distribution.lastFailure.manualRetry) {
       eventBus.emit("distribution-blocked", { reason: distribution.lastFailure.error.message, error: distribution.lastFailure.error });
       return null;
@@ -135,8 +168,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const scheduleQueueEmptyRecheck = () => {
     clearTimeout(queueEmptyTimer);
     if (stopped || !active || tacBusy || executor.busy || executor.queueLength) return;
-    if (distribution.modelBlocked?.code === "llm_budget_exhausted") return;
-    const delayMs = distribution.modelBlocked?.code === "llm_budget_paced" ? 30000 : Math.min(30000, 1000 * (2 ** queueEmptyAttempt++));
+    const delayMs = distribution.modelBlocked ? 30000 : Math.min(30000, 1000 * (2 ** queueEmptyAttempt++));
     eventBus.emit("distribution-idle-recheck", { delayMs, attempt: queueEmptyAttempt });
     queueEmptyTimer = setTimeout(() => {
       if (!stopped && active && !tacBusy && !executor.busy && !executor.queueLength) distribute(false, true).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } }));
@@ -246,6 +278,12 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   };
   return {
     api: client, worldModel, executor, distribution, strategy, reflection, memory, memoryArchive: archive, timing: prefetch, tac: null, debug: { store: debugStore, server: debugServer }, events: eventBus,
+    setChatEnabled(enabled) {
+      if (typeof enabled !== "boolean") throw new Error("聊天开关需要布尔值");
+      config.chat.enabled = enabled;
+      eventBus.emit("chat-setting", { enabled, at: Date.now() });
+      return { ok: true, enabled };
+    },
     async start({ requireCredentials = true } = {}) {
       if (debugServer) await debugServer.start();if (requireCredentials) assertCredentials(config);await bridge.check();await prefetch.start();await routes.load();bridge.imports=Object.fromEntries(routes.anchors);await memory.load();await archive.load();await reflection.load();await distribution.load();await strategy.load();await progressLedger.load();await client.login();await client.connect();await waitReady();active=true;await worldModel.refresh();worldModel.start();
        const restored = await bridge.run("inspect_state", {}).promise;executor.nativeState = restored.state;
@@ -293,7 +331,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       if(logout&&!disconnectError) try { await client.logout(); } catch {}
       bridge.close();await prefetch.close();
       await Promise.allSettled([strategy.save(),memory.save(),archive.save(),distribution.persist()]);
-      await debugServer?.stop();offIdle();offTacIdle();offFailure();offActionWarning();offDistributionBlocked();offActionRetry();offAction();offHint();offDeath();offSnapshot?.();offDistributionError();offDistributionSuccess();eventBus.emit("stopped");
+      await debugServer?.stop();offIdle();offTacIdle();offFailure();offActionWarning();offDistributionBlocked();offActionRetry();offAction();offHint();offDeath();offSnapshot?.();offChatTaskEnd();offChatTaskFailure();offChatWorkProgress();offDistributionError();offDistributionSuccess();eventBus.emit("stopped");
       if(disconnectError) throw disconnectError;
     }
   };

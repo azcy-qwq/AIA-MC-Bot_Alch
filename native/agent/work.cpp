@@ -109,7 +109,23 @@ J Engine::gather(const J& p,bool wood){
     // job, or perform bag maintenance when its target stack still has room.
     if(sum<target&&!room){inv=tidyMiningInventory(inv);inspect();if(sum<target&&!room)throw Failure("inventory_full","目标物品既无空位也无可叠加空间，已尝试本地清槽");}return sum;
   };
-  int current=total(),mined=0,explored=0;const int initialCount=current;P origin=point(status()["pos"]);std::set<P> rejected,visited{origin};J failures=J::array();long long lastDig=clockms();double perBlock=2000;
+  int current=total(),mined=0,explored=0;const int initialCount=current;P origin=point(status()["pos"]);std::set<P> rejected,visited{origin},oreVisited;J failures=J::array();long long lastDig=clockms();double perBlock=2000;
+  const std::array<P,6> oreFaces={P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}};
+  auto harvestConnectedOre=[&](P seed){
+    const std::string kind=name(block(seed,true));std::queue<P> vein;vein.push(seed);oreVisited.insert(seed);int harvested=0;
+    state["connectedOreHarvest"]=true;
+    while(!vein.empty()){
+      P pos=vein.front();vein.pop();auto live=block(pos,true);if(name(live)!=kind||!ends(name(live),"_ore")||!live.value("diggable",true))continue;
+      tool(false,kind);auto feet=point(status()["pos"]);if(!localSearch&&distance(feet,pos)>8.5)approach(pos);harvestOre(pos);harvested++;mined++;
+      std::vector<P> neighbors;for(P face:oreFaces)neighbors.push_back(add(pos,face));observe(neighbors,true);
+      for(P neighbor:neighbors){auto adjacent=block(neighbor);const std::string adjacentName=name(adjacent);if(adjacentName!=kind||oreVisited.count(neighbor)||protectedAt(neighbor))continue;
+        // Finish this exact connected vein before returning to target counting.
+        oreVisited.insert(neighbor);vein.push(neighbor);
+      }
+    }
+    state.erase("connectedOreHarvest");
+    return harvested;
+  };
   progress("gather",{{"currentCount",current},{"targetCount",target},{"workCompleted",0},{"workTotal",std::max(0,target-initialCount)}});
   while(current<target){
     auto s=status();P feet=point(s["pos"]);auto found=api("findBlocks",{{"types",types},{"radius",radius},{"limit",64}});auto blocks=found.value("blocks",J::array());if(!blocks.is_array())throw Failure("protocol_error","带 types 的 find_blocks 必须返回方块列表");
@@ -120,15 +136,13 @@ J Engine::gather(const J& p,bool wood){
       if(localSearch&&attempted++>=6)break;
       auto live=block(pos,true);if(std::find(types.begin(),types.end(),name(live))==types.end()){rejected.insert(pos);continue;}
       if(ends(name(live),"_ore")){
-        tool(false,name(live));
-        if(!localSearch&&distance(feet,pos)>8.5)approach(pos,false,false,true);
-        harvestOre(pos);
+        int veinBlocks=harvestConnectedOre(pos);if(veinBlocks==0){rejected.insert(pos);continue;}
       }else{
         approach(pos,localSearch,false,true);
         tool(false,name(live));
         dig(pos,true,false,false);
       }
-      mined++;worked=true;
+      if(!ends(name(live),"_ore"))mined++;worked=true;
       current=total();perBlock=perBlock*.6+(clockms()-lastDig)*.4;lastDig=clockms();
       // Pickup is an API-side action; if the item fell below, visit a verified
       // standing cell beside it rather than declaring block removal success.
@@ -207,11 +221,7 @@ J Engine::fishbone(const J& p){
   auto completedWork=[&](){int n=mainStep;for(const auto& b:saved.value("branches",J::array()))if(b.contains("hub")&&b.contains("end"))n+=std::min(branch,int(std::lround(distance(point(b["hub"]),point(b["end"])))));return n;};
   const int initialWork=completedWork();
   auto localBoundary=[&](const Failure& e){return std::set<std::string>{"open_space_ahead","unsafe_excavation","falling_block_risk","unsafe_navigation","protected_workarea","trial_chamber_boundary"}.count(e.code)>0;};
-  const auto continueLane=[&](P next){
-    if(const auto marker=trialChamberMarker(next))
-      throw Failure("trial_chamber_boundary","鱼骨矿道绕开试炼大厅",{{"pos",jp(next)},{"marker",jp(*marker)},{"block",name(block(*marker))}});
-    corridor(next,"",!avoidCaves,false);
-  };
+  const auto continueLane=[&](P next){ corridor(next,"",!avoidCaves,false); };
   auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);fields["mainStep"]=mainStep;fields["dimension"]=dimension;progress(phase,fields);};
   timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)},{"direction",jp(v)},{"resumeParams",{{"laneId",lane},{"direction",jp(v)}}}});
   auto exploreDetour=[&](P checkpoint){
@@ -338,18 +348,93 @@ J Engine::fishbone(const J& p){
   }
   P endpoint=saved.contains("lastPos")?point(saved["lastPos"]):mainEnd;if(stopReason=="target_reached")restoreMiningPosition(endpoint);state["anchors"][label+":origin"]={{"pos",jp(origin)},{"dimension",dimension},{"verifiedAt",wallms()}};state["anchors"][label+":end"]={{"pos",jp(mainEnd)},{"dimension",dimension},{"verifiedAt",wallms()}};saved["lastPos"]=jp(endpoint);const bool laneComplete=saved.value("mainFinished",false)&&saved.value("branchHub",branchHub)>mainStep;if(laneComplete)saved["phase"]="complete";save();if(stopReason.empty())stopReason=laneComplete?"lane_complete":"resume_required";return {{"laneId",lane},{"completed",done},{"origin",jp(origin)},{"mainEnd",jp(mainEnd)},{"currentPos",jp(endpoint)},{"oresCollected",oreMined()},{"targetReached",laneComplete},{"stopReason",stopReason},{"route",saved}};
 }
+J Engine::collectSeeds(const J& p){
+  const int initial=count(inventory(),"wheat_seeds");
+  if(initial>0)return {{"seeds",initial},{"grassBroken",0},{"stopReason","seed_already_owned"}};
+  const int maxGrass=std::clamp(p.value("maxGrass",12),1,12);
+  const int radius=std::clamp(p.value("radius",10),1,10);
+  auto found=api("findBlocks",{{"types",J::array({"short_grass","tall_grass"})},{"radius",radius},{"limit",64}});
+  const auto blocks=found.value("blocks",J::array());
+  if(!blocks.is_array())throw Failure("protocol_error","找草接口没有返回方块列表");
+  int broken=0;
+  for(const auto& entry:blocks){
+    if(broken>=maxGrass)break;
+    if(!entry.contains("pos")||!entry["pos"].is_array())continue;
+    const P target=point(entry["pos"]);auto plant=block(target,true);const auto n=name(plant);
+    if(n!="short_grass"&&n!="tall_grass")continue;
+    const auto here=point(status()["pos"]);
+    if(distance(here,target)>4.5)approach(target);
+    if(name(block(target,true))!=n)continue;
+    dig(target,true,false,false);broken++;
+    const int seeds=count(inventory(),"wheat_seeds");
+    progress("seed_grass_broken",{{"pos",jp(target)},{"grassBroken",broken},{"seeds",seeds}});
+    if(seeds>0)return {{"seeds",seeds},{"grassBroken",broken},{"stopReason","seed_acquired"}};
+  }
+  const int seeds=count(inventory(),"wheat_seeds");
+  const auto searchPos=point(status()["pos"]);state["earlyGameSeedSearchAt"]=wallms();state["earlyGameSeedSearchPos"]=jp(searchPos);save();
+  return {{"seeds",seeds},{"grassBroken",broken},{"stopReason",broken?"search_limit":"no_grass_nearby"}};
+}
 J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
   if(job=="inspect_state")return state;
+  if(job=="collect_seeds")return collectSeeds(p);
+  if(job=="interact"){
+    const std::string item=p.value("item",std::string());
+    if(item=="wooden_hoe"){
+      if(!p.contains("pos"))throw Failure("bad_args","木锄耕地需要目标坐标");
+      const P soil=point(p["pos"]), above{soil[0],soil[1]+1,soil[2]};
+      const auto liveSoil=block(soil,true), liveAbove=block(above,true);
+      const std::string soilName=name(liveSoil), aboveName=name(liveAbove);
+      static const std::set<std::string> tillable={"grass_block","dirt","coarse_dirt","rooted_dirt"};
+      if(!tillable.count(soilName))throw Failure("invalid_till_target","耕地目标已不是可耕土块",{{"pos",jp(soil)},{"block",soilName}});
+      if(aboveName!="air")throw Failure("covered_till_target","耕地目标上方被方块覆盖，跳过耕地",{{"pos",jp(soil)},{"above",aboveName}});
+      if(state.value("earlyGameTillAttempted",false))throw Failure("till_already_attempted","开局耕地已尝试过一次，拒绝再次耕作",{{"pos",state.value("earlyGameTillPos",J())}});
+      if(count(inventory(),"wooden_hoe")<1)throw Failure("missing_item","背包中没有木锄，跳过耕地");
+      state["earlyGameTillAttempted"]=true;state["earlyGameTillPos"]=jp(soil);save();
+      J request=p;request["x"]=soil[0];request["y"]=soil[1];request["z"]=soil[2];request.erase("pos");
+      J result=api("interact",request);
+      const auto after=block(soil,true);
+      if(name(after)!="farmland")throw Failure("till_not_applied","右键后未确认土块变成耕地",{{"pos",jp(soil)},{"block",name(after)}});
+      state["earlyGameTillDone"]=true;save();
+      return result;
+    }
+    if(item=="wheat_seeds"){
+      if(!p.contains("pos"))throw Failure("bad_args","播种需要耕地坐标");
+      const P soil=point(p["pos"]), above{soil[0],soil[1]+1,soil[2]};
+      const auto liveSoil=block(soil,true), liveAbove=block(above,true);
+      if(name(liveSoil)!="farmland")throw Failure("invalid_plant_target","目标格已不是耕地",{{"pos",jp(soil)},{"block",name(liveSoil)}});
+      if(name(liveAbove)!="air")throw Failure("covered_plant_target","耕地上方被覆盖，跳过播种",{{"pos",jp(soil)},{"above",name(liveAbove)}});
+      if(count(inventory(),"wheat_seeds")<1)throw Failure("missing_item","背包中没有小麦种子");
+      J request=p;request["x"]=soil[0];request["y"]=soil[1];request["z"]=soil[2];request.erase("pos");
+      J result=api("interact",request);
+      if(name(block(above,true))!="wheat")throw Failure("plant_not_applied","右键后未确认耕地上出现小麦",{{"pos",jp(soil)}});
+      state["earlyGameSeedPlanted"]=true;state["earlyGameSeedPos"]=jp(soil);save();
+      return result;
+    }
+    return api("interact",p);
+  }
   if(job=="breathe")return breathe();
   if(job=="record_death"){setDeath(p.value("death",J::object()));return state;}
+  if(job=="chat"){
+    const std::string message=p.value("message",std::string());
+    const auto first=message.find_first_not_of(" \t\r\n");
+    if(message.empty()||message.size()>100||first==std::string::npos)throw Failure("bad_args","聊天文本需为1至100字符且不得为空");
+    if(message[first]=='/')throw Failure("bad_args","聊天不能以斜线命令开头");
+    auto sent=api("chat",{{"message",message}});progress("chat_sent",{{"characters",message.size()}});return sent.value("result",sent);
+  }
   // Check live status again at execution. A queued resource plan can outlive
   // the dry landing on which Distribution selected it.
   static const std::set<std::string> resourceJobs={
     "chop_tree","mine_vein","gather_resources","fishbone_mine","collect_drops","explore_cave"
   };
   if(resourceJobs.count(job)){
+    const auto live=status(false);
+    if((job=="explore_cave"||job=="gather_resources")&&(live.value("in_water",false)||live.value("submerged",false)))survive({{"kind","water_exit"}});
+    else if((job=="explore_cave"||job=="gather_resources")&&(live.value("in_lava",false)||live.value("on_fire",false)))survive({{"kind",live.value("in_lava",false)?"lava":"fire"}});
+    if(live.value("in_lava",false)||live.value("on_fire",false))throw Failure("survival_priority","危险状态，交给 Tac");
+    if(live.value("in_water",false)||live.value("submerged",false)||!live.value("on_ground",true))
+      throw Failure("resource_unsafe_position","当前未在安全干燥的落脚点，暂缓采集",{{"pos",live["pos"]}});
     try{requireSafeResourcePosition();}
     catch(const Failure& error){
       if(job=="fishbone_mine"&&error.code=="resource_unsafe_position")

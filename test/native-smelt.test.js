@@ -5,50 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
-async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, carried = false, enclosed = false, failFill = false, failFurnacePlacement = false }, run) {
+async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, carried = false }, run) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "mc-smelt-")), stateFile = path.join(directory, "state.json");
-  const furnace = [1, 64, 0], puts = [], values = { ...stock };
+  const furnace = [1, 64, 0], puts = [], digs = [], values = { ...stock };
   let sections = { input, fuel, output }, loaded = false, placed = !carried;
-  let wall = enclosed ? "stone" : "air";
-  await writeFile(stateFile, JSON.stringify({ ...saved, workareas: [], anchors: {}, routes: {} }));
+  await writeFile(stateFile, JSON.stringify({ ...saved, workareas: saved.workareas || [], anchors: {}, routes: {} }));
   const api = { async request(url, { body = {} } = {}) {
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, pos: [0.5, 64, 0.5], dimension: "overworld", health: 20, held: { name: "stone_pickaxe", slot: 36 } } };
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, pos: [0.5, 64, 0.5], dimension: "overworld", health: 20 } };
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(values).filter(([, count]) => count > 0).map(([name, count]) => ({ name, count })), empty_slots: 20 } };
     if (url === "/find_blocks") return { ok: true, result: { blocks: placed ? [{ pos: furnace, name: "furnace" }] : [] } };
-    if (url === "/get_block") {
-      const [x, y, z] = body.pos;
-      const name = body.pos.join(",") === furnace.join(",") ? (placed ? "furnace" : wall)
-        : y < 64 || (enclosed && (x !== 0 || z !== 0 || y > 65)) ? "stone" : "air";
-      return { ok: true, result: { name } };
-    }
-    if (url === "/place") {
-      assert.deepEqual(body.pos, furnace);
-      if (body.item === "furnace") {
-        if (failFurnacePlacement) { failFurnacePlacement = false;return { ok: false, error: { code: "place_failed", message: "simulated station placement failure" } }; }
-        assert.equal(values.furnace, 1);values.furnace--;placed = true;
-      }
-      else {
-        assert.equal(body.item, "cobblestone");
-        assert.equal(placed, false);
-        assert.equal(values.furnace, 1);
-        if (failFill) { failFill = false;return { ok: false, error: { code: "place_failed", message: "simulated interruption" } }; }
-        wall = body.item;
-      }
-      return { ok: true, result: {} };
-    }
-    if (url === "/dig") {
-      assert.deepEqual(body.pos, furnace);
-      if (placed) {
-        assert.ok(Object.values(sections).every(stacks => stacks.length === 0));
-        values.furnace++;
-        placed = false;
-      } else {
-        assert.equal(wall, "stone");
-        wall = "air";
-        values.cobblestone = 1;
-      }
-      return { ok: true, result: {} };
-    }
+    if (url === "/get_block") return { ok: true, result: { name: placed && body.pos.join(",") === furnace.join(",") ? "furnace" : body.pos[1] < 64 ? "stone" : "air" } };
+    if (url === "/place") { assert.deepEqual(body.pos, furnace);assert.equal(values.furnace, 1);values.furnace--;placed = true;return { ok: true, result: {} }; }
+    if (url === "/dig") { assert.deepEqual(body.pos, furnace);digs.push(body);assert.equal(placed, true);placed = false;values.furnace = (values.furnace || 0) + 1;return { ok: true, result: {} }; }
     if (url === "/window/view") {
       if (loaded && sections.input.length) {
         const source = sections.input[0];sections.output = [{ name: source.name.endsWith("_log") ? "charcoal" : "iron_ingot", count: source.count }];
@@ -72,7 +40,7 @@ async function fixture({ stock, input = [], fuel = [], output = [], saved = {}, 
     throw new Error(`Unexpected endpoint ${url}`);
   } };
   const bridge = new NativeBridge({ api, stateFile, executable: process.env.NATIVE_TEST_EXE });
-  try { await run({ bridge, puts, values, wall: () => wall }); } finally { bridge.close();await rm(directory, { recursive: true, force: true }); }
+  try { await run({ bridge, puts, digs, values }); } finally { bridge.close();await rm(directory, { recursive: true, force: true }); }
 }
 
 test("native smelting clears unrelated output and uses logs for the first charcoal", async () => {
@@ -93,38 +61,22 @@ test("native smelting resumes loaded ore with no duplicate input or fuel request
 });
 
 test("native smelting accepts an output name, places a carried furnace and checks actual inputs", async () => {
-  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1, stone_pickaxe: 1 }, carried: true }, async ({ bridge, puts, values }) => {
+  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1 }, carried: true }, async ({ bridge, puts, digs, values }) => {
     const outcome = await bridge.run("workshop", { mode: "smelt", item: "iron_ingot", count: 3 }).promise;
     assert.equal(outcome.result.smelted, "iron_ingot", JSON.stringify(outcome));
-    assert.equal(values.iron_ingot, 3);assert.equal(values.furnace, 1);
+    assert.equal(values.iron_ingot, 3);assert.equal(values.furnace, 1);assert.equal(digs.length, 1);
     assert.deepEqual(puts.map(op => [op.to, op.item, op.count]), [["input", "raw_iron", 3], ["fuel", "charcoal", 1]]);
   });
 });
 
-test("a temporary furnace restores its recess after collecting output and resumes a failed backfill", async () => {
-  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1, stone_pickaxe: 1 }, carried: true, enclosed: true, failFill: true },
-    async ({ bridge, values, wall }) => {
-      const { result, state } = await bridge.run("workshop", { mode: "smelt", item: "raw_iron", count: 3 }).promise;
-      assert.equal(result.received, 3);
-      assert.equal(values.furnace, 1);
-      assert.equal(wall(), "air");
-      assert.equal(state.temporaryFacilities["overworld:furnace"].original, "stone");
-      const resumed = await bridge.run("mark_anchor", { name: "work" }).promise;
-      assert.equal(wall(), "cobblestone");
-      assert.deepEqual(resumed.state.temporaryFacilities, {});
-    });
-});
-
-test("a failed temporary furnace placement backfills the opened wall before returning", async () => {
-  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1, stone_pickaxe: 1 }, carried: true, enclosed: true, failFurnacePlacement: true },
-    async ({ bridge, values, wall }) => {
-      await assert.rejects(bridge.run("workshop", { mode: "smelt", item: "raw_iron", count: 3 }).promise,
-        error => error.code === "place_failed");
-      assert.equal(values.furnace, 1, "failed placement must not consume the carried station");
-      assert.equal(wall(), "cobblestone", "the excavated wall opening must be restored");
-      const restored = await bridge.run("inspect_state", {}).promise;
-      assert.deepEqual(restored.state.temporaryFacilities, {});
-    });
+test("native smelting keeps a carried furnace placed inside a protected shelter", async () => {
+  await fixture({ stock: { raw_iron: 3, charcoal: 1, furnace: 1 }, carried: true, saved: {
+    workareas: [{ name: "shelter", dimension: "overworld", min: [0, 63, -1], max: [2, 66, 1] }]
+  } }, async ({ bridge, digs, values }) => {
+    const outcome = await bridge.run("workshop", { mode: "smelt", item: "raw_iron", count: 3 }).promise;
+    assert.equal(outcome.result.smelted, "iron_ingot", JSON.stringify(outcome));
+    assert.equal(values.iron_ingot, 3);assert.equal(values.furnace, 0);assert.equal(digs.length, 0);
+  });
 });
 
 test("native output-name smelting refuses to load a short batch", async () => {
