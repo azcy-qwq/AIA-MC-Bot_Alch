@@ -51,7 +51,6 @@ export class StrategicEngine {
     this.inventoryBrief = inventoryBrief;
     this.filePath = filePath;
     this.currentPlan = null;
-    this.operatorRevision = 0;
     this.lastRunAt = 0;
     this.running = null;
   }
@@ -83,7 +82,6 @@ export class StrategicEngine {
   }
 
   async replan(snapshot, { force = false, distribution = null } = {}) {
-    const revision = this.operatorRevision;
     if (!this.provider?.createStrategy) {
       if (!this.currentPlan) {
         this.currentPlan = normalizeStrategicPlan({ mission: "先确保生存，再逐步收集资源并建立可复用路线", objectives: [{ id: "survive", title: "维持生存", goal: "保持生命、食物和安全位置", priority: 100 }] });
@@ -101,7 +99,8 @@ export class StrategicEngine {
       context.primaryTacticalReference = TACTICAL_REFERENCE;
       context.earlySurvivalFlow = EARLY_SURVIVAL_FLOW;
       context.refreshIntervalMs = this.minReplanMs;
-      context.debugHints = this.debugHints || [];
+      const session = new SessionBudget(this.sessionBudget).session();
+      if (session?.planningGoal) context.planningGoal = session.planningGoal;
       context.distribution = distribution;
       context.activeStrategicPlan = this.currentPlan;
       context.craftingTree = buildEarlyGameCraftingSnapshot(snapshot?.inventory);
@@ -109,7 +108,7 @@ export class StrategicEngine {
       if (this.routeMemory) context.routeMemory = this.routeMemory.snapshot();
       if (this.memory) context.memory = this.memory.snapshot();
       if (this.memoryArchive) context.memoryArchive = this.memoryArchive.contextSnapshot();
-      if(new SessionBudget(this.sessionBudget).session()?.tokenBudget){
+      if (session?.tokenBudget) {
         const routes=context.routeMemory||{};context.routeMemory={anchors:Array.isArray(routes.anchors)?routes.anchors.slice(0,10):Object.fromEntries(Object.entries(routes.anchors||{}).slice(0,10)),note:"完整路线由C++本地恢复"};
         context.memory={facts:(context.memory?.facts||[]).slice(-8)};
         context.memoryArchive={entries:(context.memoryArchive?.entries||[]).slice(0,8).map(e=>({kind:e.kind,summary:String(e.summary||"").slice(0,300)}))};
@@ -117,7 +116,6 @@ export class StrategicEngine {
       this.events.emit("strategic-input", { context, activePlan: this.currentPlan });
       try {
         const raw = await this.provider.createStrategy({ snapshot, context, activePlan: this.currentPlan, distribution });
-        if (revision !== this.operatorRevision) return this.currentPlan;
         const plan = normalizeStrategicPlan(raw);
         this.currentPlan = plan;
         await this.save();

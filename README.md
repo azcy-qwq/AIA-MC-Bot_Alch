@@ -1,5 +1,7 @@
 # Minecraft AI Agent
 
+[自主运行架构与验证](docs/autonomous-runtime.md) · [项目演示 PPT](docs/Alch-autonomy.pptx)
+
 当前默认运行时采用长期战略、短期 Distribution、C++ 自动化 Action 和独立 C++ Tac。除了 LLM 请求、公开赛事 API 转发和生命周期/UI协调外，工具参数、世界修改、材料检查、移动和技能循环均在 C++ 核心执行。整体设计与已知边界见[运行架构说明](docs/native-architecture.md)。
 
 ```text
@@ -54,7 +56,7 @@ npm run ui
 
 然后打开 `http://127.0.0.1:4173/`，在启动控制中填写公开赛事 API 账号以及可选的 OpenAI 兼容 LLM 配置。API/LLM 凭据只发给本机调试服务，并由 Windows 本机加密保存。没有配置 LLM 时不会假装完成策略决策，也不会靠重复挖石填充空闲时间。
 
-在右上角“启动控制”中的“运行窗口与预算”填写时长、输入/输出Token上限和本轮目标，点击“开启新一轮并启动”。默认4小时、输入8,000,000、输出1,500,000；真正点击前不会创建或启动新窗口。上一轮的会话和完整用量（含未结算预留）先归档到`data/sessions/`，任务记录另存于`docs/run-<开始时间>.md`，记忆与原生脚本进度保留。普通“继续本轮”或“应用更新并重启”沿用原截止时间和用量；到期后这两个按钮禁用。已有Agent运行时需先停止，才允许开启新一轮。若新窗口已经保存但登录失败，修正配置后点“继续本轮”，不要再次开启新一轮。
+在右上角“启动控制”中的“运行窗口与预算”填写时长、输入/输出Token上限和本轮目标，点击“开启新一轮并启动”。默认4小时、输入8,000,000、输出1,500,000；真正点击前不会创建或启动新窗口。上一轮的会话和完整用量（含未结算预留）先归档到`data/sessions/`，任务记录另存于`docs/run-<开始时间>.md`，记忆与原生脚本进度保留。普通“继续本轮”或“应用更新并重启”沿用原截止时间和用量；有预算上限的会话到期后这两个按钮禁用。已有Agent运行时需先停止，才允许开启新一轮。若新窗口已经保存但登录失败，修正配置后点“继续本轮”，不要再次开启新一轮。
 
 无 UI 模式可设置 `MC_USERNAME`、`MC_PASSWORD` 及可选 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 环境变量后运行 `npm start`。配置 `DEBUG_UI=0` 可关闭嵌入式面板。
 
@@ -62,7 +64,7 @@ npm run ui
 
 UI 展示长期 Strategy、Distribution、正在执行的 C++ 脚本、待执行队列、工具/API 请求、周围环境、库存、错误、模型 Token 和脚本运行时间占比。Distribution 在任务开始后便可并行准备后续任务。Tac 在单独的常驻 C++ 进程内运行，不需要为周期性风险检测调用 LLM。
 
-本地人工提示可从 UI 输入。Reflection 与 Strategy、Distribution 使用独立模型层；Reflection Token 按现有统计约定单独显示，不计入主合计。`data/native-state.json` 保存锚点、路线、工作区和待恢复死亡信息；Strategy、Memory、Reflection 及 LLM 对话另存于 `data/`。
+默认由程序分发任务。Strategy 和 Reflection 可以调用配置的模型。历史累计中的 Reflection 用量单列，会话预算总计包含 Reflection。`data/native-state.json` 保存锚点、路线、工作区和待恢复死亡信息；Strategy、Memory、Reflection 及 LLM 对话另存于 `data/`。
 
 ## 验证
 
@@ -73,7 +75,7 @@ node --test test/native-core.test.js
 
 定向检查直接启动编译后的 C++ 可执行文件并通过模拟公开 API 验证约 9 格移动分段、缺料时拒绝 `/craft`，以及 Distribution 对原始 API 动作的拒绝。当前这些检查没有替代真实世界内的实战确认。
 
-项目只使用比赛公开 API；不读取世界存档，不使用管理员命令。
+比赛运行时通过公开 API 执行游戏动作。上文的 RCON 重置仅用于自管测试服务器。
 
 多 bot 编排入口及隔离边界见[多 bot 运行说明](docs/multi-bot.md)。不同 bot 共享同一套代码和编译核心，但分别连接、保存记忆与状态；同一 skill 可跨 bot 并行，单个 bot 内仍按队列顺序执行。
 

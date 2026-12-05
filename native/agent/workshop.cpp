@@ -1,7 +1,8 @@
 #include "engine.hpp"
 #include <functional>
 namespace mc {
-static const std::vector<std::string> woods={"oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","pale_oak"};
+static const std::vector<std::string> woods={"oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","pale_oak","crimson","warped"};
+static bool fungusWood(const std::string& w){return w=="crimson"||w=="warped";}
 J Engine::recipes(std::string item,int requested,const J& inv){
   if(requested<1||requested>256)throw Failure("bad_args","合成产物数量需在1到256之间");J alternatives=J::array();int out=1;bool table=true,needsTotal=false;
   auto recipe=[&](J needs){alternatives.push_back(needs);};
@@ -9,10 +10,10 @@ J Engine::recipes(std::string item,int requested,const J& inv){
     J needs=J::object();auto choices=woods;
     std::stable_sort(choices.begin(),choices.end(),[&](const std::string&a,const std::string&b){return count(inv,a+"_planks")>count(inv,b+"_planks");});
     for(auto w:choices){int take=std::min(count(inv,w+"_planks"),required);if(take>0)needs[w+"_planks"]=take;required-=take;}
-    if(required>0){std::string chosen="oak";int most=-1;for(auto w:woods){int logs=count(inv,w+"_log")+count(inv,w+"_wood");if(logs>most){most=logs;chosen=w;}}needs[chosen+"_planks"]=needs.value(chosen+"_planks",0)+required;}
+    if(required>0){std::string chosen="oak";int most=-1;for(auto w:woods){int logs=count(inv,w+(fungusWood(w)?"_stem":"_log"))+count(inv,w+(fungusWood(w)?"_hyphae":"_wood"));if(logs>most){most=logs;chosen=w;}}needs[chosen+"_planks"]=needs.value(chosen+"_planks",0)+required;}
     return needs;
   };
-  if(ends(item,"_planks")){std::string w=item.substr(0,item.size()-7);if(std::find(woods.begin(),woods.end(),w)==woods.end())throw Failure("unsupported_recipe","未知木板配方");out=4;table=false;recipe({{w+"_log",1}});recipe({{w+"_wood",1}});}
+  if(ends(item,"_planks")){std::string w=item.substr(0,item.size()-7);if(std::find(woods.begin(),woods.end(),w)==woods.end())throw Failure("unsupported_recipe","未知木板配方");out=4;table=false;recipe({{w+(fungusWood(w)?"_stem":"_log"),1}});recipe({{w+(fungusWood(w)?"_hyphae":"_wood"),1}});}
   else if(item=="stick"||item=="crafting_table"||item=="chest"||item=="ladder"||item=="bowl"||item=="shield"){
     out=item=="stick"?4:item=="ladder"?3:item=="bowl"?4:1;table=item!="stick"&&item!="crafting_table";int need=item=="stick"?2:item=="crafting_table"?4:item=="chest"?8:item=="shield"?6:3;
     if(item=="ladder")recipe({{"stick",7}});else {int batches=(requested+out-1)/out;J needs=plankNeeds(need*batches);if(item=="shield")needs["iron_ingot"]=batches;recipe(needs);needsTotal=true;}

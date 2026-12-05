@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SessionBudget } from "../llm/session-budget.js";
 
-function heuristicSummary({ events = [], hints = [], currentPlan } = {}) {
+function heuristicSummary({ events = [], currentPlan } = {}) {
   const failures = events.filter(item => ["error", "action-error", "strategy-error", "distribution-error", "strategic-error", "runtime-warning", "danger"].includes(item.type)).slice(-12);
   const successes = events.filter(item => item.type === "success" || item.type === "action-end" || item.type === "strategy-output").slice(-12);
   const lessons = failures.map(item => {
@@ -12,8 +12,7 @@ function heuristicSummary({ events = [], hints = [], currentPlan } = {}) {
     return `${item.type}：${detail}`;
   });
   if (!lessons.length) lessons.push("当前没有记录到新的失败事件。");
-  const hintLines = hints.length ? hints.map(item => `- ${item.text}`).join("\n") : "- 暂无人工调试提示";
-  const document = `# Minecraft Agent 运行总结\n\n## 当前计划\n${currentPlan?.rationale || "暂无计划摘要"}\n\n## 经验教训\n${lessons.map(item => `- ${item}`).join("\n")}\n\n## 人工提示\n${hintLines}\n\n## 最近成功\n${successes.length ? successes.map(item => `- ${item.type}`).join("\n") : "- 暂无"}`;
+  const document = `# Minecraft Agent 运行总结\n\n## 当前计划\n${currentPlan?.rationale || "暂无计划摘要"}\n\n## 经验教训\n${lessons.map(item => `- ${item}`).join("\n")}\n\n## 最近成功\n${successes.length ? successes.map(item => `- ${item.type}`).join("\n") : "- 暂无"}`;
   return { document, lessons, nextHints: lessons.slice(0, 5) };
 }
 
@@ -57,7 +56,7 @@ export class ReflectionEngine {
     if (!force && Date.now() - this.lastRunAt < this.minIntervalMs) return this.snapshot();
     this.running = (async () => {
       this.events.emit("reflection-start", { at: Date.now() });
-    const budgetSession = new SessionBudget(this.sessionBudget).session()?.tokenBudget;
+      const budgetSession = new SessionBudget(this.sessionBudget).session()?.tokenBudget;
       const failures = (input.events || []).filter(e => ["action-error", "action-warning", "distribution-error", "error"].includes(e.type) || e.layer === "action" && e.type === "error");
       const fingerprint = JSON.stringify(failures.slice(-3).map(e => [e.at, e.error?.code, e.detail]));
       const needsModel = !budgetSession || failures.length > 0 && fingerprint !== this.lastFailureFingerprint;

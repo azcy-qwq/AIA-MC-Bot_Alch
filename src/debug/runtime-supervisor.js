@@ -22,12 +22,22 @@ export function mergeLaunchConfig(base, saved = {}, input = null) {
   return config;
 }
 const connectionFields = config => JSON.stringify([config?.api?.baseUrl, config?.api?.username, config?.api?.password, config?.llm?.baseUrl, config?.llm?.apiKey, config?.llm?.model]);
+// Version 4 introduced unlimited sessions with a reporting-only deadline.
+function launchWindowEnded(session) {
+  if (!session) return false;
+  if (session.active === false) return true;
+  return Date.now() >= session.deadline && (Boolean(session.tokenBudget) || session.version !== 4);
+}
+function emptyRuntimeState(status) {
+  return { status, layers: {}, timeline: [], toolCalls: [], llmCalls: [], runtimeEvents: [] };
+}
+
 export class RuntimeSupervisor {
   constructor({ forkImpl = fork, persist = true, loadSaved = loadLaunchConfig, save = saveLaunchConfig, sessionFile = "data/debug-session.json", ledgerFile = "data/llm-session-budget.json", sessionOptions = {} } = {}) {
     this.fork = forkImpl; this.persist = persist; this.loadSaved = loadSaved; this.save = save;
     this.sessionFile = sessionFile; this.ledgerFile = ledgerFile; this.sessionOptions = sessionOptions;
     this.worker = null; this.config = null; this.operation = null; this.sequence = 0; this.pending = new Map();
-    this.state = { status: "stopped", layers: {}, timeline: [], toolCalls: [], llmCalls: [], runtimeEvents: [] };
+    this.state = emptyRuntimeState("stopped");
     this.autoRestart = false; this.restartCount = 0; this.retryTimer = null; this.stableTimer = null;
   }
   snapshot() {
@@ -103,12 +113,12 @@ export class RuntimeSupervisor {
       this.config.llm = { ...this.config.llm, conversationMaxTurns: 1, conversationMaxChars: 24000 };
       this.config.intervals = { ...this.config.intervals, reflectionMs: 900000, reflectionMinMs: 900000 };
     }
-    if (this.session?.tokenBudget && Date.now() >= this.session.deadline) throw new Error("本轮预算窗口已结束，请开启新一轮");
+    if (launchWindowEnded(this.session)) throw new Error("本轮预算窗口已结束，请开启新一轮");
     this.config.debug = { ...base.debug, enabled: false };
     this.config.mission = { preNether: this.session?.active && this.session?.goal === "pre-nether" };
     if (this.persist && process.platform === "win32") await this.save(this.config);
     this.autoRestart = true;
-    this.state = { ...this.state, status: "starting", lastError: null };
+    this.state = emptyRuntimeState("starting");
     const child = this.fork(WORKER, [], { windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
     this.worker = child;
     child.on("message", message => {
@@ -125,6 +135,9 @@ export class RuntimeSupervisor {
       if (this.worker !== child) return;
       clearTimeout(this.stableTimer);
       this.worker = null;
+      const error = this.state.lastError;
+      this.state = emptyRuntimeState(this.autoRestart ? "error" : "stopped");
+      if (this.autoRestart) this.state.lastError = error || "Agent 工作进程已退出";
       for (const entry of this.pending.values()) { clearTimeout(entry.timer); entry.reject(new Error("Agent 工作进程已退出")); } this.pending.clear();
       if (this.autoRestart) this.#retry();
     };
@@ -143,7 +156,7 @@ export class RuntimeSupervisor {
   }
   #retry() {
     if (this.retryTimer) return;
-    if (!this.autoRestart || (this.session?.tokenBudget && Date.now() >= this.session.deadline)) return;
+    if (!this.autoRestart || (launchWindowEnded(this.session))) return;
     this.restartCount++;
     if (this.restartCount > 5) { this.autoRestart = false; this.state.lastError = "连续五次重启失败，已停止重试，请查看运行日志"; return; }
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => { if (!this.worker) this.#retry(); }); }, Math.min(30000, 2000 * this.restartCount));
@@ -173,7 +186,7 @@ export class RuntimeSupervisor {
       });
     }
     for (const entry of this.pending.values()) { clearTimeout(entry.timer); entry.reject(new Error("Agent 已停止")); } this.pending.clear();
-    this.state = { ...this.state, status: "stopped" };
+    this.state = emptyRuntimeState("stopped");
     return { ok: true, status: "stopped" };
   }
   async restart() {

@@ -50,3 +50,11 @@ test("observer host detection selects only an Radmin IPv4 address", () => {
   }), "26.1.2.3");
   assert.equal(detectRadminHost({ Ethernet: [{ family: "IPv4", internal: false, address: "192.168.1.5" }] }), null);
 });
+
+test("the observer reports the native executor's current task and action", () => {
+  const observation = sanitizeObservation({ workQueue: { running: {
+    task: { title: "采矿", goal: "收集铁矿" }, action: { type: "mine_vein" }
+  } } });
+  assert.equal(observation.execution.task.title, "采矿");
+  assert.equal(observation.execution.action, "mine_vein");
+});

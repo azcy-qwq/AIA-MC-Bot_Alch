@@ -83,8 +83,9 @@ async function refresh() {
     connection.textContent = "观察连接中断"
     connection.className = "connection dead"
     setText("updated", error.message)
+  } finally {
+    setTimeout(refresh, 2000)
   }
 }
 
 refresh()
-setInterval(refresh, 2000)

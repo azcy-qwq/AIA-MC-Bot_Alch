@@ -17,7 +17,7 @@ const launchInput = () => ({ username: $("#mc-username").value, password: $("#mc
 function renderSessionControls(state) {
   const session = state.supervisor?.session, running = Boolean(state.supervisor?.workerPid);
   const expired = Boolean(session && (!session.active || Date.now() >= session.deadline));
-  const budgetExpired = Boolean(expired && session?.tokenBudget);
+  const budgetExpired = Boolean(expired && (session?.tokenBudget || session?.active === false || session?.version !== 4));
   $("#session-state").textContent = !session ? "尚未设置运行窗口" : budgetExpired && running ? "预算窗口已到期，当前脚本继续运行" : running ? session.tokenBudget ? "本轮运行中" : "运行中 · Token 不限额" : budgetExpired ? "运行窗口已结束" : expired ? "记录窗口已结束" : "本轮已停止，可继续";
   const usageSummary = session?.tokenBudget ? `输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} / ${Number(session.tokenBudget.input).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()} / ${Number(session.tokenBudget.output).toLocaleString()}` : `Token 不限额 · 当前输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()}`;
   $("#session-summary").textContent = !session ? "请填写运行时长和目标。Token 上限可选。" : `记录截止 ${new Date(session.deadline).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间） · ${usageSummary}${budgetExpired && running ? "。新的模型请求已停，当前 C++ 脚本继续。" : budgetExpired ? "。请使用“开启新一轮并启动”。" : "。继续或重启会保留用量。"}`;
@@ -134,23 +134,6 @@ $("#stop-agent").addEventListener("click", async () => {
   } catch (err) { error.textContent = err.message; }
   finally { await poll(); setControlBusy(false); }
 });
-$("#send-debug-hint").addEventListener("click", async () => {
-  const input = $("#debug-hint-input");
-  if (!input.value.trim()) return;
-  setOperatorBusy(true);
-  try {
-    const response = await fetch("/api/debug/hints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: input.value.trim() }) });
-    const body = await readResponse(response);
-    if (!response.ok || body.ok === false) throw new Error(body.error || `添加失败 (${response.status})`);
-    input.value = "";
-    $("#debug-input-result").textContent = "提示已保存。当前任务继续执行。";
-    await poll();
-  } catch (error) {
-    input.setCustomValidity(error.message);
-    input.reportValidity();
-    input.setCustomValidity("");
-  } finally { setOperatorBusy(false); }
-});
 $("#run-reflection").addEventListener("click", async event => {
   const button = event.currentTarget;
   button.disabled = true;
@@ -162,40 +145,6 @@ $("#run-reflection").addEventListener("click", async event => {
   } catch (error) {
     $("#reflection-document").textContent = error.message;
   } finally { button.disabled = false; }
-});
-
-const operatorButtons = [...document.querySelectorAll("[data-operator]")];
-function setOperatorBusy(busy) {
-  for (const button of operatorButtons) button.disabled = busy;
-  $("#send-debug-hint").disabled = busy;
-}
-for (const button of operatorButtons) button.addEventListener("click", async () => {
-  const mode = button.dataset.operator;
-  const debugPanel = button.hasAttribute("data-debug-panel");
-  const input = $(debugPanel ? "#debug-hint-input" : "#operator-text");
-  const output = $(debugPanel ? "#debug-input-result" : "#operator-output");
-  if (mode !== "release" && !input.value.trim()) {
-    output.textContent = "请先输入问题或指令。";
-    input.focus();
-    return;
-  }
-  setOperatorBusy(true);
-  output.textContent = mode === "release" ? "正在交回自动分发…" : "等待 DeepSeek 回复…";
-  try {
-    const response = await fetch("/api/debug/operator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, text: input.value.trim() }) });
-    const result = await readResponse(response);
-    if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    const actions = result.plan?.tasks.flatMap(task => task.actions.map(action => action.type));
-    const receipt = actions?.length ? `已加入队列：${actions.join(" → ")}。进度见工作队列和运行时间轴。` :
-      mode === "control" ? "本次接管没有动作入队。" : "";
-    const lines = [receipt, result.reply].filter(Boolean);
-    if (!debugPanel && result.model) lines.unshift(result.model);
-    if (result.strategy) lines.push(JSON.stringify(result.strategy, null, 2));
-    if (result.plan && !debugPanel) lines.push(JSON.stringify(result.plan.tasks, null, 2));
-    output.textContent = lines.join("\n\n");
-    await poll();
-  } catch (error) { output.textContent = error.message; }
-  finally { setOperatorBusy(false); }
 });
 
 document.querySelectorAll(".tab").forEach(button => button.addEventListener("click", () => {
@@ -224,12 +173,23 @@ function renderOverview(state) {
   const actionLayer = state.layers?.action || {};
   const strategyLayer = state.layers?.distribution || {};
   $("#busy").textContent = state.status === "stopped" ? "Agent 已停止" : actionLayer.status === "running" ? actionLayer.detail || "Action 执行中" : strategyLayer.status === "running" ? "Distribution 分发中" : status.busy || "API 空闲";
-  $("#runtime-status").textContent = state.status === "stopped" ? "显示停止前最后快照" : actionLayer.status === "running" ? "Action 执行中" : strategyLayer.status === "running" ? "模型规划中" : status.ready ? "API ready" : "等待 API";
+  $("#runtime-status").textContent = state.status === "stopped" ? "等待启动新一轮" : actionLayer.status === "running" ? "Action 执行中" : strategyLayer.status === "running" ? "任务分发中" : status.ready ? "API ready" : "等待 API";
   const tokens = state.tokenUsage || {};
   $("#token-total").textContent = Number(tokens.total || 0).toLocaleString();
   const providerNames = Object.entries(tokens.byProvider || {}).map(([name, item]) => `${name} ${item.total ? Number(item.total).toLocaleString() : "未提供"}`).join(" · ");
   $("#token-breakdown").textContent = `输入 ${Number(tokens.prompt || 0).toLocaleString()} · 输出 ${Number(tokens.completion || 0).toLocaleString()} · ${tokens.requests || 0} 次请求${providerNames ? ` · ${providerNames}` : ""}`;
-  if(state.sessionBudget){const b=state.sessionBudget;$("#token-total").textContent=Number(b.input+b.output).toLocaleString();$("#token-breakdown").textContent=`本轮全层输入 ${Number(b.input).toLocaleString()} / ${Number(b.limits.input).toLocaleString()} · 输出 ${Number(b.output).toLocaleString()} / ${Number(b.limits.output).toLocaleString()} · 待结算预留 ${Number(b.reserved.input+b.reserved.output).toLocaleString()} · ${b.requests} 次（含 Reflection）`;}
+  if (state.sessionBudget) {
+    const { input = 0, output = 0, limits, reserved, requests = 0 } = state.sessionBudget;
+    const formatUsage = (used, limit) => limit == null
+      ? used.toLocaleString() + "（不限额）"
+      : used.toLocaleString() + " / " + limit.toLocaleString();
+    const pending = (reserved?.input ?? 0) + (reserved?.output ?? 0);
+    $("#token-total").textContent = (input + output).toLocaleString();
+    $("#token-breakdown").textContent = [
+      "本轮输入 " + formatUsage(input, limits?.input), "输出 " + formatUsage(output, limits?.output),
+      "待结算预留 " + pending.toLocaleString(), requests + " 次（含 Reflection）"
+    ].join(" · ");
+  }
   const automation = state.automation;
   $("#automation-ratio").textContent = automation ? `${Math.round((automation.busyRatio || 0) * 100)}%` : "--";
   $("#automation-time").textContent = automation ? `脚本 ${Math.round(automation.automatedMs / 60000)}分 · 等待 ${Math.round(automation.waitingMs / 60000)}分` : "自动化 / 等待";
@@ -240,13 +200,13 @@ function renderOverview(state) {
   const work = state.autonomousWork, queue = state.workQueue || {}, strategic = state.lastStrategic?.plan;
   const running = queue.running, task = state.lastDistribution?.plan?.tasks?.[0];
   const title = state.status === "stopped" ? "Agent 已停止" : work ? ({ chop_tree: "自动砍树", mine_vein: "自动采集矿脉", fishbone_mine: "鱼骨挖矿" }[running?.action?.type] || running?.action?.type || "自动化脚本") : running?.task?.title || task?.title || strategic?.mission || "等待任务分发";
-  const detail = state.status === "stopped" ? `停止前最后记录：${running?.action?.type || task?.title || "没有正在执行的任务"}` : work ? `${work.phase || "持续执行"} · 已取得 ${work.currentCount ?? 0}/${work.targetCount ?? "?"}${work.failures?.length ? ` · 受阻 ${work.failures.length} 次` : ""}` : running ? `${running.source || "Action"} · ${running.action?.type || "脚本执行中"}` : task?.goal || "Distribution 将结合战略与当前环境决定下一项工作";
+  const detail = state.status === "stopped" ? "当前没有运行任务" : work ? `${work.phase || "持续执行"} · 已取得 ${work.currentCount ?? 0}/${work.targetCount ?? "?"}${work.failures?.length ? ` · 受阻 ${work.failures.length} 次` : ""}` : running ? `${running.source || "Action"} · ${running.action?.type || "脚本执行中"}` : task?.goal || "Distribution 将结合战略与当前环境决定下一项工作";
   const current = Number(work?.currentCount), target = Number(work?.targetCount);
   const percent = Number.isFinite(current) && Number.isFinite(target) && target > 0 ? Math.max(0, Math.min(100, current / target * 100)) : null;
   $("#focus-title").textContent = title;
   $("#focus-detail").textContent = detail;
   $("#focus-progress-bar").style.width = `${percent ?? 0}%`;
-  $("#focus-progress-label").textContent = state.status === "stopped" ? "停止前最后进度" : percent == null ? (queue.pending?.length ? `队列 ${queue.pending.length} 项` : "等待脚本进度") : `${Math.round(percent)}% · 剩余约 ${Math.max(0, Math.ceil(Number(work.remainingMs || 0) / 1000))} 秒`;
+  $("#focus-progress-label").textContent = state.status === "stopped" ? "已停止" : percent == null ? (queue.pending?.length ? `队列 ${queue.pending.length} 项` : "等待脚本进度") : `${Math.round(percent)}% · 剩余约 ${Math.max(0, Math.ceil(Number(work.remainingMs || 0) / 1000))} 秒`;
 }
 
 function renderTokenRate(state) {
@@ -360,8 +320,6 @@ function renderFlow(state) {
     $("#early-flow-position").textContent = "等待背包与坐标数据";
     $("#early-flow-track").innerHTML = `<div class="empty">尚无足够环境数据判断流程位置</div>`;
   }
-  const hints = state.debugHints || [];
-  $("#debug-hints").innerHTML = hints.length ? hints.slice().reverse().map(hint => `<div class="hint-item"><time>${time(hint.at)}</time><span>${esc(hint.text)}</span></div>`).join("") : `<div class="empty">尚无人工提示</div>`;
   const reflection = state.reflection || {};
   $("#reflection-document").textContent = reflection.document || "尚未生成运行总结。";
   $("#reflection-lessons").innerHTML = (reflection.lessons || []).map(lesson => `<div class="lesson-item">${esc(lesson)}</div>`).join("");
@@ -542,8 +500,6 @@ function renderTac(state) {
 }
 
 function render(state) {
-  $("#operator-mode").textContent = state.status === "stopped" ? "Bot 已停止" : state.operatorManual ? "人工接管中" : "自动分发";
-  $("#debug-control-mode").textContent = $("#operator-mode").textContent;
   render.lastState = state;
   renderSessionControls(state);
   const chatToggle = $("#chat-enabled");
@@ -571,8 +527,17 @@ $("#chat-enabled").addEventListener("change", async event => {
   }
 });
 
-async function poll() {
-  try { const response = await fetch("/api/debug/state", { cache: "no-store" }); if (response.ok) render(await response.json()); }
-  catch (error) { $("#connection-state").textContent = "调试服务不可用"; }
+let pendingPoll;
+function poll() {
+  if (pendingPoll) return pendingPoll;
+  pendingPoll = fetch("/api/debug/state", { cache: "no-store" })
+    .then(async response => {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      render(await response.json());
+    })
+    .catch(() => { $("#connection-state").textContent = "调试服务不可用"; })
+    .finally(() => { pendingPoll = null; });
+  return pendingPoll;
 }
-poll(); setInterval(poll, 1000);
+poll();
+setInterval(poll, 1000);

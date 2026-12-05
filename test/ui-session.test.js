@@ -6,7 +6,7 @@ import vm from "node:vm";
 async function ui() {
   const nodes = new Map(), requests = [];
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { value: "", textContent: "", disabled: false, listeners: {}, addEventListener(type, callback) { this.listeners[type] = callback; }, reportValidity: () => true });
+    if (!nodes.has(id)) nodes.set(id, { value: "", textContent: "", disabled: false, style: {}, classList: { toggle() {}, contains: () => false }, listeners: {}, addEventListener(type, callback) { this.listeners[type] = callback; }, reportValidity: () => true });
     return nodes.get(id);
   }
   const context = vm.createContext({ document: { querySelector: node, querySelectorAll: () => [] }, localStorage: { getItem: () => null, setItem() {} }, fetch: async (url, options) => {
@@ -85,4 +85,16 @@ test("reset and retest targets the current bot without sending launch settings",
   assert.equal(calls[0].options.body, undefined);
   assert.equal(button.disabled, false);
   assert.match(node("#regression-status").textContent, /Alch 已在原服务器重新开局/);
+});
+
+test("overview renders unlimited and capped budgets before the first reservation", async () => {
+  const { context, node } = await ui();
+  context.state = { status: "stopped", sessionBudget: { input: 32, output: 8, limits: null } };
+  vm.runInContext("renderOverview(state)", context);
+  assert.equal(node("#token-total").textContent, "40");
+  assert.match(node("#token-breakdown").textContent, /32（不限额）/);
+  context.state.sessionBudget.limits = { input: 80, output: 20 };
+  vm.runInContext("renderOverview(state)", context);
+  assert.ok(node("#token-breakdown").textContent.includes("32 / 80"));
+  assert.equal(node("#focus-detail").textContent, "当前没有运行任务");
 });

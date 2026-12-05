@@ -43,7 +43,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   });
   const offMemoryError = eventBus.on("action-error", data => recordMemory(data));
   const offArchiveReflection = eventBus.on("reflection-output", data => memoryArchive.recordReflection(data).catch(error => eventBus.emit("runtime-warning", { type: "memory-save", error: { message: error.message } })));
-  const offArchiveHint = eventBus.on("debug-hint", hint => memoryArchive.upsert({ kind: "hint", key: `user:${hint.text}`, summary: hint.text, importance: 1, source: "user", tags: ["user", "hint"] }).catch(error => eventBus.emit("runtime-warning", { type: "memory-save", error: { message: error.message } })));
   const deathLoot = new DeathLootRecovery({ api: client, executor, worldModel, eventBus });
   const skills = createSkills({ api: client, worldModel, executor, routeMemory });
   const tac = new TacController({ api: client, worldModel, executor, eventBus, intervalMs: config.intervals.tacMs, provider: llmProvider || provider, pve: skills.pve });
@@ -63,7 +62,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     store: debugStore,
     host: config.debug.host,
     port: config.debug.port,
-    onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }),
     onReflection: () => reflection.summarize(reflectionInput(), { force: true })
   }) : null;
   let strategyTimer;
@@ -83,7 +81,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   let deathEventForRecovery = null;
   const reflectionInput = () => {
     const state = debugStore.snapshot();
-    return { events: [...(state.timeline || []), ...(state.toolCalls || []), ...(state.runtimeEvents || [])], hints: distribution.debugHints, currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: memoryArchive.snapshot() };
+    return { events: [...(state.timeline || []), ...(state.toolCalls || []), ...(state.runtimeEvents || [])], currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: memoryArchive.snapshot() };
   };
   const reflectionTriggers = ["task-complete", "task-error", "action-error", "distribution-error", "strategic-error", "emergency"];
   const offReflection = reflectionTriggers.map(type => eventBus.on(type, () => {
@@ -170,7 +168,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         eventBus.emit("mission-ready", { message: "下界前准备清单已满足，保持在主世界等待用户", readiness: snapshot.mission });
         return;
       }
-      strategy.debugHints = distribution.debugHints;
       const thinking = strategy.replan(snapshot, { distribution: distribution.currentPlan });
       thinking.catch(error => eventBus.emit("runtime-warning", { type: "strategic-background", error: { message: error.message } }));
       const strategicPlan = strategy.currentPlan || await thinking;
@@ -266,7 +263,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       // model requests while the current task is still far from completion.
       strategyTimer = setInterval(() => strategyTick().catch(error => eventBus.emit("error", error)), 250);
       strategicTimer = setInterval(() => {
-        strategy.debugHints = distribution.debugHints;
         strategy.replan(worldModel.latest, { distribution: distribution.currentPlan }).catch(error => eventBus.emit("error", error));
       }, STRATEGIC_INTERVAL_MS);
       reflectionTimer = setInterval(() => reflection.summarize(reflectionInput()).catch(() => {}), config.intervals.reflectionMs || 180000);
@@ -302,7 +298,6 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
       offSpatial();
       offMemoryError();
       offArchiveReflection();
-      offArchiveHint();
       eventBus.emit("stopped");
     },
     recover: recoverAfterDeath

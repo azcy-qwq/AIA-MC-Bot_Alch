@@ -53,7 +53,6 @@ export class DebugStore {
         memory: { status: "idle", label: "等待归档", startedAt: null, updatedAt: Date.now(), durationMs: 0, detail: "" }
       },
       timeline: [],
-      debugHints: [],
       reflection: { document: "尚未生成运行总结。", lessons: [], nextHints: [], updatedAt: 0 },
       memoryArchive: { entries: [], latestSummary: null, updatedAt: 0 },
       agentOutputs: [],
@@ -267,12 +266,8 @@ export class DebugStore {
         this.state.tokenUsage.byProvider[provider] = providerUsage;
       }
     });
-    this.bind("debug-hint", hint => {
-      this.push("debugHints", hint);
-      this.timeline("strategy", "hint", "收到调试提示", hint.text);
-    });
     this.bind("reflection-start", () => {
-      this.setLayer("reflection", { status: "running", label: "总结中", startedAt: Date.now(), detail: "整理经验、失败和人工提示" });
+      this.setLayer("reflection", { status: "running", label: "总结中", startedAt: Date.now(), detail: "整理运行经验和失败记录" });
       this.timeline("reflection", "start", "Reflection 开始总结", "整理运行记录");
     });
     this.bind("reflection-output", data => {

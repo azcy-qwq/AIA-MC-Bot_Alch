@@ -4,7 +4,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
-import { spectatorOrder } from "../src/native/operator-control.js";
 
 for (const scenario of ["incoming", "embedded", "no shield", "missing material", "lost placement", "displaced", "obstruction", "wrong height", "wrong dimension", "cancel"]) {
   test("spectator guarded bridge: " + scenario, async () => {
@@ -63,9 +62,7 @@ for (const scenario of ["incoming", "embedded", "no shield", "missing material",
     const bridge = new NativeBridge({api, executable:process.env.NATIVE_TEST_EXE, stateFile:path.join(dir,"state.json")});
     try {
       const target = [2,scenario === "wrong height" ? 65 : 64,0];
-      const {plan} = spectatorOrder({operation:"bridge",target,dimension:"overworld"},status());
-      const [action] = plan.tasks[0].actions;
-      assert.equal(action.type,"bridge_to");
+      const action = {type:"bridge_to",params:{target,guarded:true,dimension:"overworld"}};
       if (scenario === "wrong dimension") action.params.dimension = "the_nether";
       const job = bridge.run(action.type,action.params);
       if (scenario === "cancel") {

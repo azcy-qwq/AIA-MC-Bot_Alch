@@ -165,3 +165,17 @@ test("a failed new-round login keeps the saved window and allows resume without 
     assert.equal(children.length, 2); assert.equal(await readFile(sessionFile, "utf8"), session); assert.equal((await readdir(archiveDir)).length, 1);
   } finally { await supervisor.stop(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("a stopped worker clears the previous world's position and strategy", async () => {
+  const { supervisor, children } = fixture();
+  await supervisor.start();
+  children[0].emit("message", { type: "state", state: {
+    status: "online", environment: { status: { dimension: "nether" } }, lastStrategic: { plan: {} }
+  } });
+  await supervisor.stop();
+  const state = supervisor.snapshot();
+  assert.equal(state.status, "stopped");
+  assert.equal(state.environment, undefined);
+  assert.equal(state.lastStrategic, undefined);
+  assert.equal(state.supervisor.workerPid, null);
+});

@@ -14,11 +14,10 @@ test("Reflection layer creates a Chinese lesson document without an LLM", async 
   const reflection = new ReflectionEngine({ eventBus: events });
   const result = await reflection.summarize({
     events: [{ type: "error", detail: "path_not_found" }, { type: "success", detail: "dig_many" }],
-    hints: [{ text: "不要重复挖普通石头" }],
     currentPlan: { rationale: "收集木头" }
   }, { force: true });
   assert.match(result.document, /经验教训/);
-  assert.match(result.document, /不要重复挖普通石头/);
+  assert.match(result.document, /path_not_found/);
   assert.equal(outputs.length, 1);
 });
 

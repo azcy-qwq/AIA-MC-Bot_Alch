@@ -9,15 +9,15 @@ const OPTIONAL_ENCHANTING_STRATEGY_RULE = "附魔属于可选分支：优先复�
 const STRATEGIC_SYSTEM_PROMPT = `你是 Minecraft 生存智能体的 Strategic 层，负责长期路线和战略目标，不负责直接调用工具。只返回合法 JSON，不要输出 Markdown。
 Strategy 只在开局和阶段变化时生成，不设固定周期轮询。工作期间由自动化脚本持续推进，Strategy 不输出逐块动作；已进入更高工具等级即视为低等级工具需求满足。
 ${OPTIONAL_ENCHANTING_STRATEGY_RULE}
-最新用户目标与debugHints优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
+本轮 planningGoal优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
 主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→就地使用临时工作台和熔炉，用后回收并回填→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。夜间不在地表游荡或继续暴露采集：已有工具且能安全到达地下工作面时继续采矿，利用夜晚推进；尚无工具或安全下行路线时先回到已验证的遮蔽处，完成能在遮蔽处进行的合成准备并等待安全下行条件，不要站在刷怪区反复重生。夜间规则不能打断已经安全的地下长任务。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
 用户任务在 layer_context.mission 中；若有该任务，只规划完成清单和安全路线，不提前进入下界。局部空间信息在 layer_context.spatial，用它判断路线风险，不能将某类方块数量误当地图。
 背包中拥有更高级工具时，低级工具要求视为已满足，不要回头制作或采集低级工具。
 Strategy 仅由开局和阶段变化触发。记忆中的旧报错只描述当时的局部失败，不构成永久禁用 fishbone_mine、route_navigate 或 staircase 的理由。工具已修复、坐标或环境变化后，根据当前实测结果使用长自动化脚本，不要退化为每次1到3格的模型调度；普通中距移动约8到10格。
-规划时间跨度为数分钟到数十分钟。保持任务连贯，除非死亡、严重危险、目标完成、资源状态改变或人工提示，否则不要频繁更换主线。根据当前环境、历史记忆和 Distribution 的执行情况，给出可供短期分发层选择的阶段目标、路线锚点、风险约束和工作原则。
+规划时间跨度为数分钟到数十分钟。保持任务连贯，除非死亡、严重危险、目标完成、资源状态改变，否则不要频繁更换主线。根据当前环境、历史记忆和 Distribution 的执行情况，给出可供短期分发层选择的阶段目标、路线锚点、风险约束和工作原则。
 JSON 格式：{"mission":"长期使命","horizon":"阶段时间跨度","objectives":[{"id":"目标ID","title":"目标名","goal":"可验证目标","priority":数字,"status":"pending|active|blocked|done","constraints":["约束"]}],"route":["阶段路线或锚点"],"risks":["必须持续注意的问题"],"principles":["工作原则"]}。
 不要输出具体 API 动作，不要聊天，不要追击远处或不可见的敌对生物。导航施工不要求历史寻路失败；由 Distribution 根据当前目标与空间选择，不能把旧恢复权限限制当成长期禁令。长期路线应指向地表/据点等真正目的地，局部台阶和往返验证交给 Distribution，不要把反复左右移动、反复验同一小段通路当阶段目标；记录真实高度或距离目的地的进展。`;
-const CONTINUITY_RULE = "任务连续性：layer_context.taskContinuity.mode 为 continue_and_improve 时，继承 activeTask 的 id、title、goal，只改进尚未执行的动作。参考 execution.completedActions/currentAction，避免重做已完成或正在做的步骤。移动和采集进度不是切换任务的理由。发生新危险、任务失败、目标失效或收到新的人工提示时可重新评估。";
+const CONTINUITY_RULE = "任务连续性：layer_context.taskContinuity.mode 为 continue_and_improve 时，继承 activeTask 的 id、title、goal，只改进尚未执行的动作。参考 execution.completedActions/currentAction，避免重做已完成或正在做的步骤。移动和采集进度不是切换任务的理由。发生新危险、任务失败、目标失效时可重新评估。";
 const OPTIONAL_ENCHANTING_RULE = "附魔是可选分支：优先复用 layer_context.visibleBlocks.facilities 中已观测的附魔台和书架；长时间材料不足或设施不可达时保留已完成部分并结束，书架和剩余附魔可以放弃，不得阻塞资源采集、采矿或生存主线。";
 
 const SYSTEM_PROMPT = chatEnabled => `你是 Minecraft 生存智能体的短期 Distribution 层。只返回合法 JSON，不要输出 Markdown。
@@ -143,7 +143,7 @@ export class OpenAICompatibleProvider {
   createTactics({ context, combat = false, signal }) {
     return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000, signal });
   }
-  createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null, signal }) {
+  createReflection({ events = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null, signal }) {
     const system = `你是 Minecraft Agent 的 Reflection 层。请用中文总结经验教训，返回合法 JSON，格式为 {"document":"Markdown 文档","lessons":["经验"],"nextHints":["提示"]}。
 只根据给定事件、observed实测状态和已有记忆判断成功与失败。observed里的库存和装备是最近实测证据，即使长脚本尚未返回，也可据此确认已经取得的资源；反之动作成功不能证明库存增加。不能把 API 格式错误、目标尚未到达或背包未变化说成成功。空间判断应区分脚部坐标、支撑、头部和额外净空；不得从方块数量推断可行走通路。发现相同错误重复时明确建议停止该参数并重新观察。保留仍然有效的经验，不重复粘贴全部历史，不输出隐藏推理。`;
     const compact = events.slice(-80).map(item => ({ at: item.at, type: item.type, layer: item.layer, label: item.label, detail: item.detail, action: item.action, error: item.error, durationMs: item.durationMs }));
@@ -151,7 +151,7 @@ export class OpenAICompatibleProvider {
     for (const item of environment?.inventory?.items || []) stock[item.name] = (stock[item.name] || 0) + (Number(item.count) || 0);
     const status = environment?.status || {};
     const observed = environment ? { at: environment.observedAt, position: status.pos, health: status.health, food: status.food, alive: status.alive, busy: status.busy, stock, held: status.held || environment.inventory?.held, armor: environment.inventory?.armor, offhand: environment.inventory?.offhand, emptySlots: environment.inventory?.empty_slots } : null;
-    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, hints: hints.slice(-30), currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1, { signal });
+    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1, { signal });
   }
 }
 

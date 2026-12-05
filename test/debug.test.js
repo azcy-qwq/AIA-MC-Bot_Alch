@@ -186,18 +186,17 @@ test("new-run endpoint keeps the dashboard available on invalid settings", async
   } finally { await server.stop(); }
 });
 
-test("Debug server accepts local hints and reflection refresh requests", async () => {
+test("Debug server rejects retired control endpoints and accepts reflection refresh", async () => {
   const server = new DebugServer({
     store: { snapshot: () => ({ status: "online" }) },
     port: 0,
-    onHint: async input => ({ ok: true, hint: { text: input.text } }),
     onReflection: async () => ({ document: "# 总结", lessons: ["减少重复动作"] })
   });
   const address = await server.start();
   const hintResponse = await fetch(`${address}/api/debug/hints`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "先确认目标" }) });
   const reflectionResponse = await fetch(`${address}/api/debug/reflection`, { method: "POST" });
-  assert.equal(hintResponse.status, 200);
-  assert.equal((await hintResponse.json()).hint.text, "先确认目标");
+  assert.equal(hintResponse.status, 405);
+  assert.equal((await fetch(`${address}/api/debug/operator`, { method: "POST" })).status, 405);
   assert.match((await reflectionResponse.json()).document, /总结/);
   await server.stop();
 });

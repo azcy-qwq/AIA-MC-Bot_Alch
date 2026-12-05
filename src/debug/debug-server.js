@@ -8,18 +8,16 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../u
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
 
 export class DebugServer {
-  constructor({ store, host = "127.0.0.1", port = 4173, onOperator, onStart, onStop, onRestart, onNewSession, onBotReset, onChatToggle, onHint, onReflection, onSpace, humanTraces = new HumanTraceStore() }) {
+  constructor({ store, host = "127.0.0.1", port = 4173, onStart, onStop, onRestart, onNewSession, onBotReset, onChatToggle, onReflection, onSpace, humanTraces = new HumanTraceStore() }) {
     this.store = store;
     this.host = host;
     this.port = port;
-    this.onOperator = onOperator;
     this.onStart = onStart;
     this.onStop = onStop;
     this.onRestart = onRestart;
     this.onNewSession = onNewSession;
     this.onBotReset = onBotReset;
     this.onChatToggle = onChatToggle;
-    this.onHint = onHint;
     this.onReflection = onReflection;
     this.onSpace = onSpace;
     this.humanTraces = humanTraces;
@@ -33,12 +31,6 @@ export class DebugServer {
         const url = new URL(req.url || "/", `http://${this.host}`);
         if (req.method === "POST" && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return this.json(res, 403, { ok: false, error: "只允许本机调试页面发起控制请求" });
         if (url.pathname.startsWith("/api/traces") && !this.isLocal(req.socket.remoteAddress)) return this.json(res, 403, { ok: false, error: "轨迹接收只允许本机连接" });
-        if (req.method === "POST" && url.pathname === "/api/debug/operator") {
-          if (!this.isLocal(req.socket.remoteAddress) || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || "")) return this.json(res, 403, { error: "人工控制仅限本机调试台" });
-          if (!this.onOperator) return this.json(res, 503, { error: "请使用 npm run ui 启动人工控制台" });
-          try { return this.json(res, 200, await this.onOperator(await this.readJson(req))); }
-          catch (error) { return this.json(res, 400, { error: error.message }); }
-        }
         if (req.method === "POST" && url.pathname === "/api/traces") {
           try { return this.json(res, 202, await this.humanTraces.ingest(await this.readJson(req))); }
           catch (error) { return this.json(res, 400, { ok: false, error: error.message }); }
@@ -99,11 +91,6 @@ export class DebugServer {
           } catch (error) {
             return this.json(res, 500, { ok: false, error: error.message || "Failed to stop" });
           }
-        }
-        if (req.method === "POST" && url.pathname === "/api/debug/hints") {
-          if (!this.onHint) return this.json(res, 503, { ok: false, error: "调试提示当前不可用" });
-          try { return this.json(res, 200, await this.onHint(await this.readJson(req))); }
-          catch (error) { return this.json(res, 400, { ok: false, error: error.message || "添加提示失败" }); }
         }
         if (req.method === "POST" && url.pathname === "/api/debug/reflection") {
           if (!this.onReflection) return this.json(res, 503, { ok: false, error: "经验总结当前不可用" });

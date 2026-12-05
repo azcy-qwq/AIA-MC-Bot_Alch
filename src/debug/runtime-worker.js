@@ -44,30 +44,17 @@ process.on("message", async message => {
         journal = journal.catch(() => {}).then(async () => { await mkdir("data", { recursive: true }); await writeFile("data/token-usage.json.tmp", usage); await rename("data/token-usage.json.tmp", "data/token-usage.json"); });
       });
       timer = setInterval(publish, 1000); publish();
-      runtime.distribution.addDebugHint("继续使用持久化的长期记忆、阶段账本、已记录工作点和未完成任务。每次恢复时用当前公开 API 的服务器、维度、坐标、背包、装备和生命状态核验哪些记忆仍适用；除明确死亡事件或确认切换到另一服务器/世界外，不清除已完成阶段，也不要把装备进箱、升级替换或短暂 API 错误当成进度回退。若当前状态与记忆矛盾，标明冲突并先核实，不要擅自按新世界重开。Tac 由独立 C++ 监控负责保命；不要为测试假报成功，不进入下界。");
-      try {
-        const session = JSON.parse(await readFile("data/debug-session.json", "utf8"));
-        if (session.active && Date.now() < session.deadline && session.planningGoal) runtime.distribution.addDebugHint(`${session.planningGoal}\n最新修正：附魔是可选分支；先复用定向设施扫描发现的现成附魔台和书架。材料或设施长期不足时保留已完成的附魔并放弃剩余，不得阻塞采集、采矿或生存主线。`);
-      } catch (error) { if (error.code !== "ENOENT") log("session-goal-warning", { detail: "调试会话目标读取失败，保留默认目标" }); }
-      runtime.strategy.debugHints = runtime.distribution.debugHints;
       await runtime.start();
       publish();
     } else if (type === "stop") {
       clearInterval(timer); if (runtime) await runtime.stop(); await journal;
-    } else if (type === "operator") {
-      if (!runtime) throw new Error("Agent 尚未启动");
-      const result = await runtime.operatorCommand(input);
-      send({ type: "reply", id, result }); publish(); return;
-    } else if (type === "hint") {
-      if (!runtime) throw new Error("Agent 尚未启动");
-      const hint = runtime.distribution.addDebugHint(input.text); send({ type: "reply", id, result: { ok: true, hint } }); return;
     } else if (type === "chat-toggle") {
       if (!runtime) throw new Error("Agent 尚未启动");
       const result = runtime.setChatEnabled(input.enabled); send({ type: "reply", id, result }); publish(); return;
     } else if (type === "reflection") {
       if (!runtime) throw new Error("Agent 尚未启动");
       const state = runtime.debug.store.snapshot();
-      const result = await runtime.reflection.summarize({ environment: state.environment, events: [...state.timeline, ...state.toolCalls.filter(x => x.type === "error")], hints: runtime.distribution.debugHints, currentPlan: runtime.distribution.currentPlan, strategicPlan: runtime.strategy.currentPlan, memoryArchive: runtime.memoryArchive.snapshot() }, { force: true });
+      const result = await runtime.reflection.summarize({ environment: state.environment, events: [...state.timeline, ...state.toolCalls.filter(x => x.type === "error")], currentPlan: runtime.distribution.currentPlan, strategicPlan: runtime.strategy.currentPlan, memoryArchive: runtime.memoryArchive.snapshot() }, { force: true });
       send({ type: "reply", id, result }); return;
     } else if (type === "space") {
       if (!runtime) throw new Error("Agent 尚未启动");

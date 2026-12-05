@@ -24,7 +24,8 @@ export function sanitizeObservation(snapshot = {}) {
   const environment = snapshot.environment || {};
   const status = environment.status || {};
   const inventory = environment.inventory || {};
-  const task = snapshot.execution?.task || snapshot.workQueue?.task || null;
+  const running = snapshot.workQueue?.running;
+  const task = running?.task || snapshot.execution?.task || snapshot.workQueue?.task || null;
   const actions = Array.isArray(task?.actions) ? task.actions : [];
   const actionIndex = Number(snapshot.execution?.actionIndex || 0);
   const hostiles = (environment.entities || [])
@@ -59,7 +60,7 @@ export function sanitizeObservation(snapshot = {}) {
     execution: {
       status: String(snapshot.execution?.status || snapshot.status || "offline"),
       task: task ? { title: String(task.title || "自动化任务").slice(0, 120), goal: String(task.goal || "").slice(0, 180) } : null,
-      action: actions[actionIndex]?.type || null,
+      action: running?.action?.type || actions[actionIndex]?.type || null,
       queueLength: Array.isArray(snapshot.workQueue?.pending) ? snapshot.workQueue.pending.length : 0
     },
     automation: {

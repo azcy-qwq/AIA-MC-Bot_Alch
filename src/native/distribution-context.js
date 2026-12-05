@@ -98,7 +98,7 @@ function craftDecisions(inventory, task, lastFailure) {
 }
 
 /** Select decision inputs; full world, route geometry and recipe DAG stay local. */
-export function buildDistributionContext({ snapshot = {}, strategicPlan, execution = {}, nativeState, queuedTasks = [], scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress, debugHints = [], memory, memoryArchive, lastFailure, inventoryBrief, progressLedger = null }) {
+export function buildDistributionContext({ snapshot = {}, strategicPlan, execution = {}, nativeState, queuedTasks = [], scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress, memory, memoryArchive, lastFailure, inventoryBrief, progressLedger = null }) {
   const summary = summarizeEnvironment(snapshot, "action"), status = summary.status;
   const phase = estimateEarlySurvivalProgress({ environment: snapshot, nativeState, progressLedger: typeof progressLedger === "function" ? progressLedger() : progressLedger });
   const laneId = activeTask?.actions?.find(action => action.type === "fishbone_mine")?.params?.laneId;
@@ -141,7 +141,6 @@ export function buildDistributionContext({ snapshot = {}, strategicPlan, executi
     execution: { currentAction: execution.currentAction, completedActions: execution.completedActions, workProgress: execution.workProgress ? { phase: execution.workProgress.phase, completed: execution.workProgress.completed, total: execution.workProgress.total, laneId: execution.workProgress.laneId } : null },
     taskContinuity: { mode: continuityMode, activeTask: taskBrief(activeTask) }, failedTask: taskBrief(failedTask),
     continuationProgress: continuationProgress ? { laneId: continuationProgress.laneId, phase: continuationProgress.phase, end: continuationProgress.end, hub: continuationProgress.hub, updatedAt: continuationProgress.updatedAt } : null,
-    debugHints: debugHints.slice(-5).map(hint => ({ text: text(hint.text, 500), at: hint.at })),
     memory: { facts: relevantMemories(memory, memoryArchive, activeTask, status.position, status.dimension) },
     recentActionFailure: failure,
     craftDecisions: craftDecisions(snapshot.inventory, activeTask, lastFailure),

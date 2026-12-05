@@ -1,5 +1,18 @@
 #include "engine.hpp"
 namespace mc {
+bool Engine::treeSurfaceColumn(P position,int firstOffset){
+  if(dimension!="overworld")return false;
+  // Canopy and trunks do not make a surface stand into an underground stand.
+  // Read only within the vanilla Overworld's build height.
+  std::vector<P> overhead;
+  for(int dy=firstOffset;dy<=8&&position[1]+dy<=319;dy++)overhead.push_back(add(position,{0,dy,0}));
+  try{observe(overhead);}
+  catch(const Failure& e){if(e.code=="not_loaded"||e.code=="out_of_bounds")return false;throw;}
+  return std::all_of(overhead.begin(),overhead.end(),[&](P q){
+    const auto b=block(q);
+    return passable(b)||ends(name(b),"_leaves")||ends(name(b),"_log");
+  });
+}
 void Engine::recoverTreePillar(){
   auto& tower=state["treePillar"];
   if(!tower.is_object()||!tower.value("active",false))return;

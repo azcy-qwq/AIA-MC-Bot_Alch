@@ -31,7 +31,6 @@
 
     <nav class="tabs" aria-label="调试视图">
       <button class="tab active" data-tab="flow">运行流程</button>
-      <button class="tab" data-tab="operator">人工控制</button>
       <button class="tab" data-tab="strategy">Strategy 决策</button>
       <button class="tab" data-tab="environment">周围环境</button>
       <button class="tab" data-tab="calls">调用记录 <span id="calls-count">0</span></button>
@@ -66,28 +65,6 @@
         <article class="panel"><div class="panel-head"><h2>Token 消耗</h2><span class="tag" id="token-source">等待模型 usage</span></div><div class="token-summary"><div><span>输入</span><strong id="token-prompt-detail">0</strong></div><div><span>输出</span><strong id="token-completion-detail">0</strong></div><div><span>合计</span><strong id="token-total-detail">0</strong></div><div><span>请求</span><strong id="token-requests-detail">0</strong></div></div><div class="token-rate-head"><strong>每分钟 Token</strong><span id="token-rate-average">平均 -- / 分钟</span></div><canvas class="token-rate-chart" id="token-rate-chart" aria-label="近30分钟每分钟 Token 消耗曲线"></canvas><p class="helper-text" id="cache-summary">等待缓存命中统计</p><div class="token-provider-breakdown" id="token-provider-breakdown"></div><div class="token-history" id="token-history"><div class="empty">尚无模型请求记录</div></div></article>
       </div>
       <article class="panel compact-panel"><div class="panel-head"><h2>调用树</h2><span class="tag">运行时 → 层 → 脚本 / 模型 → API</span></div><div id="call-tree" class="call-tree"><div class="empty">等待调用记录</div></div></article>
-      <div class="reflection-grid">
-        <article class="panel">
-          <div class="panel-head"><h2>调试指令与提示</h2><span class="tag" id="debug-control-mode"></span></div>
-          <p class="helper-text">接管会让 DeepSeek 将指令转为任务，替换普通工作队列。只保存提示可供后续规划参考。</p>
-          <div class="hint-form"><textarea id="debug-hint-input" aria-label="调试指令或提示" rows="3" maxlength="4000" placeholder="例如：沿当前矿道向下再挖三阶。"></textarea></div>
-          <p><button type="button" class="start-button" data-operator="control" data-debug-panel>接管并执行</button>
-            <button type="button" class="control-button" id="send-debug-hint">仅保存提示</button>
-            <button type="button" class="quiet-button" data-operator="release" data-debug-panel>交回自动</button></p>
-          <p class="helper-text" id="debug-input-result" role="status" aria-live="polite"></p>
-          <div class="hint-list" id="debug-hints"><div class="empty">尚无人工提示</div></div>
-        </article>
-      </div>
-    </section>
-
-    <section class="view" id="view-operator">
-      <div class="section-head"><div><h1>人工控制</h1><p>接管后按你的指令行动，完成后等待下一条指令。受到攻击时会对已确认的攻击者作出反应。交回自动分发后恢复主动战斗和拾回遗物。</p></div><span class="tag" id="operator-mode">等待运行时</span></div>
-      <article class="panel">
-        <label for="operator-text">给 DeepSeek 的指令</label>
-        <div class="hint-form"><textarea id="operator-text" rows="4" maxlength="4000" placeholder="例如：将当前战略改为准备铁套，先检查背包，完成后等我指令。"></textarea></div>
-        <p><button type="button" class="control-button" data-operator="ask">询问 DeepSeek</button> <button type="button" class="start-button" data-operator="control">接管并执行</button> <button type="button" class="quiet-button" data-operator="release">交回自动</button></p>
-        <pre class="reflection-document" id="operator-output" role="status" aria-live="polite">等待指令</pre>
-      </article>
     </section>
 
     <section class="view" id="view-strategy">
@@ -131,7 +108,7 @@
         <label>LLM API Key（可选）<input id="llm-api-key" type="password" autocomplete="off"></label>
         <label>模型名（可选）<input id="llm-model" placeholder="留空沿用已保存模型"></label>
       </div>
-      <p class="helper-text">启动后配置由 Windows 本机加密保存；登录密码和模型密钥不会写入浏览器存储。之后可留空凭据并从本机加密配置恢复。调试提示、长期记忆与 Reflection 总结会分别保存。</p>
+      <p class="helper-text">启动后配置由 Windows 本机加密保存；登录密码和模型密钥不会写入浏览器存储。之后可留空凭据并从本机加密配置恢复。长期记忆与 Reflection 总结会分别保存。</p>
       <section class="session-controls" aria-labelledby="session-heading">
         <div class="session-heading"><h3 id="session-heading">运行窗口与预算</h3><span id="session-state">正在读取当前窗口…</span></div>
         <p class="helper-text" id="session-summary">继续本轮会沿用原截止时间和用量；新一轮会先归档旧记录。</p>

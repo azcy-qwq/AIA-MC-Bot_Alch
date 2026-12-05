@@ -89,8 +89,6 @@ inline P direction(const J& p){auto d=p.value("direction",J("z"));if(d.is_array(
 inline std::string entityItem(std::string n){if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto x=n.rfind('x');if(x!=std::string::npos&&x+1<n.size()&&std::all_of(n.begin()+x+1,n.end(),[](unsigned char c){return std::isdigit(c);}))n=n.substr(0,x);return n;}
 class Engine {
   bool groundWoodHarvest=false;
-  std::optional<P> manualPortalLanding;
-  P resolveWalkLanding(P target);
   J fillLavaBucket(P source);
   J guardedBridge(P goal,const J& live,const std::string& material);
   int sequence=0; std::string stateFile; J state; std::string dimension; std::map<P,J> cache;
@@ -116,7 +114,7 @@ class Engine {
   void illuminate(P feet,P heading=P{0,0,0});
   void illuminate(P feet,P heading,const J& current,const J* knownInventory);
   std::optional<P> trialChamberMarker(P feet);
-  P navigate(P goal,bool construct=false,bool manualWalk=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true,bool ironWork=false,std::optional<P> origin=std::nullopt); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
+  P navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true,bool ironWork=false,std::optional<P> origin=std::nullopt); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0,std::optional<int> targetY=std::nullopt,bool reuse=false); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false,bool surfaceOnly=false,bool resourceAccess=false);
   void collectHarvestDrop(P pos,const std::string& item,int before,bool surfaceOnly=false);
   void approachHarvest(P target,bool surfaceOnly=false);

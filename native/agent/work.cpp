@@ -481,10 +481,81 @@ J Engine::collectSeeds(const J& p){
   const auto searchPos=point(status()["pos"]);state["earlyGameSeedSearchAt"]=wallms();state["earlyGameSeedSearchPos"]=jp(searchPos);save();
   return {{"seeds",seeds},{"grassBroken",broken},{"stopReason",broken?"search_limit":"no_grass_nearby"}};
 }
+static J coveredNetherRoute(Engine& bot,P goal,int limit){
+  const auto live=bot.status();
+  if(live.at("dimension")!="the_nether")throw Failure("dimension_mismatch","封闭下界通道只能在下界执行");
+  P feet=point(live.at("pos"));
+  for(int step=0;feet!=goal&&step<limit;++step){
+    const int dx=goal[0]-feet[0],dz=goal[2]-feet[2],dy=goal[1]-feet[1];
+    P dir=dx?P{dx>0?1:-1,0,0}:P{0,0,dz>0?1:-1};
+    if(!dx&&!dz)dir={1,0,0};
+    P next=add(feet,dir);
+    if(std::abs(dx)+std::abs(dz)<=std::abs(dy)+1)next[1]+=(dy>0)-(dy<0);
+    const P head=add(next,{0,1,0}),floor=add(next,{0,-1,0});
+    std::vector<P> space{head,next};
+    if(next[1]>feet[1])space.insert(space.begin(),add(feet,{0,2,0}));
+    if(next[1]<feet[1])space.insert(space.begin(),add(head,{0,1,0}));
+    std::set<P> shell{floor};
+    for(P cell:space){
+      shell.insert(add(cell,{0,1,0}));
+      for(P side:dirs)shell.insert(add(cell,side));
+    }
+    for(P cell:space)shell.erase(cell);
+    shell.erase(feet);shell.erase(add(feet,{0,1,0}));
+    // Preserve the entrance behind the player, including on ascending steps.
+    const P back=add(feet,{-dir[0],0,-dir[2]});
+    shell.erase(back);shell.erase(add(back,{0,1,0}));
+    std::vector<P> checks(shell.begin(),shell.end());checks.insert(checks.end(),space.begin(),space.end());
+    bot.observe(checks,true);
+    std::set<P> fill;
+    for(P cell:shell){
+      const auto b=bot.block(cell);
+      if(air(b)&&cell[0]==next[0]+dir[0]&&cell[2]==next[2]+dir[2])continue;
+      if(name(b).empty()||name(b)=="void_air")throw Failure("unsafe_navigation","通道边界未知",{{"pos",jp(cell)}});
+      if(!support(b)||name(b)=="magma_block"||falling(b)){
+        if(!air(b)&&!liquid(b))throw Failure("unsafe_navigation","通道边界需要绕行",{{"pos",jp(cell)},{"block",name(b)}});
+        fill.insert(cell);
+      }
+    }
+    for(P cell:space)if(liquid(bot.block(cell)))fill.insert(cell);
+    if(!fill.empty()){
+      const auto inv=bot.inventory();std::string material;
+      for(auto item:{"netherrack","cobbled_deepslate","cobblestone","blackstone","basalt","stone"})
+        if(bot.count(inv,item)>=int(fill.size())){material=item;break;}
+      if(material.empty())throw Failure("missing_item","缺少通道封堵方块");
+      while(!fill.empty()){
+        const auto remaining=fill.size();
+        for(auto it=fill.begin();it!=fill.end();){
+          const P cell=*it;
+          try{bot.api("place",{{"pos",jp(cell)},{"item",material}});}
+          catch(const Failure& e){if(e.code!="no_support")throw;++it;continue;}
+          if(name(bot.block(cell,true))!=material)throw Failure("place_not_applied","封堵未确认",{{"pos",jp(cell)}});
+          it=fill.erase(it);
+        }
+        if(fill.size()==remaining)throw Failure("no_support","封堵缺少附着面",{{"pos",jp(*fill.begin())}});
+      }
+    }
+    for(P cell:space){
+      const auto b=bot.block(cell,true);if(air(b))continue;
+      const auto n=name(b);
+      if(bot.protectedAt(cell)||important(b)||(!terrain(b)&&n!="polished_blackstone_bricks"&&n!="cracked_polished_blackstone_bricks"&&n!="polished_blackstone"))
+        throw Failure("unsafe_excavation","通道需绕过该方块",{{"pos",jp(cell)},{"block",n}});
+      bot.api("dig",{{"pos",jp(cell)},{"collect",false},{"in_place",true}});
+    }
+    if(!bot.stand(next))throw Failure("unsafe_navigation","下一格未形成通道",{{"pos",jp(next)}});
+    feet=bot.rawMove(next,true,feet);
+    bot.progress("covered_tunnel",{{"pos",jp(feet)},{"target",jp(goal)}});
+  }
+  return {{"pos",jp(feet)},{"reached",feet==goal}};
+}
 J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
+  if(job=="move_to"&&p.value("coveredTunnel",false))
+    return coveredNetherRoute(*this,point(p.at("target")),std::clamp(p.value("steps",24),1,64));
   if(job=="inspect_state"){
+    if(p.value("workbenchSupplies",false))
+      return api("findBlocks",{{"types",{"crafting_table","crimson_stem","warped_stem","crimson_planks","warped_planks"}},{"radius",64},{"limit",16}});
     if(p.value("exposedDebris",false))
       return api("findBlocks",{{"types",{"ancient_debris"}},{"radius",64},{"limit",64}});
     if(p.contains("positions")){
@@ -555,38 +626,11 @@ J Engine::run(std::string job,const J& p){
     if(message[first]=='/')throw Failure("bad_args","聊天不能以斜线命令开头");
     auto sent=api("chat",{{"message",message}});progress("chat_sent",{{"characters",message.size()}});return sent.value("result",sent);
   }
-  if(job=="bridge_to"&&(p.value("spectatorOperation",std::string())=="bridge"||p.value("guarded",false))){
+  if(job=="bridge_to"&&p.value("guarded",false)){
     const auto live=status(false);
-    if(p.contains("spectatorOperation")&&(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension")))
+    if(p.contains("dimension")&&dimension!=p.at("dimension"))
       throw Failure("dimension_mismatch","Alch 与搭路目标不在同一维度");
     return guardedBridge(point(p.at("target")),live,p.value("material",std::string()));
-  }
-  if(job=="place"&&p.value("spectatorOperation",std::string())=="place"){
-    const auto live=status(false);
-    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
-      throw Failure("dimension_mismatch","Alch 与放置目标不在同一维度");
-    auto item=p.value("item",std::string());
-    if(item.empty())item=filler();
-    return api("place",{{"item",item},{"pos",jp(point(p.at("target")))}});
-  }
-  if(job=="mine_vein"&&p.value("spectatorOperation",std::string())=="dig"){
-    const P target=point(p.at("target"));
-    auto receipt=api("dig",{{"pos",jp(target)},{"collect",false},{"in_place",true}});
-    return {{"mined",1},{"pos",jp(target)},{"receipt",receipt}};
-  }
-  if(job=="move_to"&&p.value("spectatorOperation",std::string())=="walk"){
-    const auto live=status(false);
-    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
-      throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
-    const P feet=point(live.at("pos"));
-    P target=point(p.at("target"));
-    if(distance(feet,target)<=9.5){
-      target=resolveWalkLanding(target);
-      safeStand(target);
-      if(feet!=target&&distance(feet,target)<=9.5)rawMove(target,true,feet);
-      else if(feet!=target)navigate(target,false);
-    }else target=navigate(target,false,true);
-    return {{"reached",true},{"pos",jp(target)}};
   }
   // Check live status again at execution. A queued resource plan can outlive
   // the dry landing on which Distribution selected it.
@@ -612,86 +656,6 @@ J Engine::run(std::string job,const J& p){
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTreePillar();
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot"&&state.contains("oreScaffold")&&state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false)){status();recoverOreScaffold();}
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTemporaryFacilities();
-  if(p.contains("spectatorOperation")){
-    const auto live=status();
-    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
-    const P target=point(p.at("target"));
-    const auto op=p.at("spectatorOperation").get<std::string>();
-    if(job=="move_to"&&op=="tunnel"){
-      navigate(target,true);return {{"reached",true},{"pos",jp(target)}};
-    }
-    if(job!="mine_vein"||op!="vein")throw Failure("bad_args","未知的旁观指令");
-    const auto expected=p.at("block").get<std::string>();
-    if(!ends(expected,"_ore"))throw Failure("bad_args","矿脉起点必须是矿石");
-    auto family=[](std::string n){return n.rfind("deepslate_",0)==0?n.substr(10):n;};
-    auto& journal=state["spectatorVein"];
-    const bool resume=journal.is_object()&&journal.value("dimension",std::string())==dimension&&
-        journal.value("ore",std::string())==family(expected)&&
-        (journal.value("seed",J())==jp(target)||journal.value("pending",std::set<P>{}).count(target));
-    if(!resume&&name(block(target,true))!=expected)throw Failure("target_changed","矿脉起点已经变化",{{"pos",jp(target)}});
-    std::set<P> pending=resume?journal.at("pending").get<std::set<P>>():std::set<P>{target};
-    std::set<P> seen=resume?journal.at("seen").get<std::set<P>>():pending;
-    int mined=resume?journal.value("mined",0):0;
-    const P seed=resume?point(journal.at("seed")):target;
-    auto checkpoint=[&](){
-      journal={{"dimension",dimension},{"ore",family(expected)},{"seed",jp(seed)},{"pending",pending},{"seen",seen},{"mined",mined}};
-      save();
-    };
-    checkpoint();
-    std::set<P> blocked;
-    J failures=J::object();
-    P feet=point(live["pos"]);
-    std::set<P> inspected;
-    auto discover=[&](P q){
-      std::vector<P> neighbors;
-      for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)for(int z=-1;z<=1;z++){
-        P n=add(q,{x,y,z});
-        // Removing q exposes its six faces. Recheck those even if an
-        // earlier cut already inspected the overlapping diagonal shell.
-        if(!seen.count(n)&&(!inspected.count(n)||std::abs(x)+std::abs(y)+std::abs(z)==1))
-          neighbors.push_back(n);
-      }
-      observe(neighbors,true);
-      for(P n:neighbors){
-        const auto type=name(block(n));
-        if(type.empty()||type=="void_air")continue;
-        inspected.insert(n);
-        if(family(type)==family(expected)){pending.insert(n);seen.insert(n);}
-      }
-    };
-    while(!pending.empty()){
-      std::optional<P> closest;
-      for(P candidate:pending)if(!blocked.count(candidate)&&(!closest||distance(feet,candidate)<distance(feet,*closest)))closest=candidate;
-      if(!closest)return {{"warning",true},{"code","vein_incomplete"},{"message","剩余矿块暂不可达，已保存矿脉断点"},{"mined",mined},{"remaining",pending},{"failures",failures}};
-      const P q=*closest;
-      const auto cell=block(q,true);
-      if(name(cell).empty()||name(cell)=="void_air"){blocked.insert(q);failures[jp(q).dump()]="not_loaded";continue;}
-      if(family(name(cell))!=family(expected)){
-        if(air(cell))discover(q);
-        pending.erase(q);checkpoint();continue;
-      }
-      // q stays in the saved pending set until its neighbors are recorded.
-      // On interruption the air-cell branch above resumes discovery at q.
-      try{
-        if(distance(feet,q)>6)approach(q,false,false,true);
-        harvestOre(q);
-      }catch(const Failure& e){
-        if(!recoverable(e))throw;
-        recoverOreScaffold();
-        discover(q);
-        checkpoint();
-        blocked.insert(q);failures[jp(q).dump()]=e.code;
-        progress("vein_block_deferred",{{"pos",jp(q)},{"reason",e.code},{"remaining",pending.size()}});
-        feet=point(status()["pos"]);continue;
-      }
-      discover(q);
-      ++mined;pending.erase(q);blocked.clear();failures=J::object();checkpoint();
-      if(!pending.empty())feet=point(status()["pos"]);
-      progress("vein_harvested",{{"pos",jp(q)},{"mined",mined},{"remaining",pending.size()}});
-    }
-    state.erase("spectatorVein");save();
-    return {{"mined",mined},{"pos",jp(target)}};
-  }
   if(job=="mine_vein"&&p.value("types",std::vector<std::string>{})==std::vector<std::string>{"ancient_debris"}){
     const auto found=api("findBlocks",{{"types",{"ancient_debris"}},{"radius",64},{"limit",64}});
     const auto inv=inventory();

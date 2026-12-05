@@ -42,7 +42,7 @@ export const SCRIPT_CATALOG = {
 };
 const RETIRED_BUILD_SCRIPTS = new Set(["build_workarea", "build_base", "build_house"]);
 const containsRetiredWork = task => Array.isArray(task?.actions)
-  && task.actions.some(action => RETIRED_BUILD_SCRIPTS.has(action?.type));
+  && task.actions.some(action => (RETIRED_BUILD_SCRIPTS.has(action?.type) || action?.params?.spectatorOperation));
 const RESOURCE_SEARCHES = new Set(["mine_vein", "chop_tree", "gather_resources"]);
 
 // A new count or search radius still targets the same nearby resources.
@@ -71,7 +71,20 @@ export function normalizeNativePlan(raw) {
 }
 export class NativeDistribution {
   constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", isChatEnabled = () => false, earlyGame = false, programmaticOnly = false }) {
-    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.lastNavigationRecovery = null;this.saving = Promise.resolve();
+    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });
+    this.currentPlan = null;
+    this.running = null;
+    this.lastRunAt = 0;
+    this.lastFailure = null;
+    this.continuingTask = null;
+    this.continuationProgress = null;
+    this.resumeExact = false;
+    this.warningRetryAt = 0;
+    this.warningFailureKey = null;
+    this.warningFailureCount = 0;
+    this.warningBlocked = null;
+    this.lastNavigationRecovery = null;
+    this.saving = Promise.resolve();
     // Emergency scripts borrow the executor, but never own the ordinary
     // work continuation. Keep the interrupted resource job across restarts.
     this.earlyGame = earlyGame;
@@ -102,7 +115,11 @@ export class NativeDistribution {
     this.events.on("action-error", data => {
       if (emergency(data)) return;
       this.lastFailure = { action: data.action, task: data.task || null, taskId: data.taskId || null, error: { code: data.error.code, message: data.error.message, details: data.error.details }, at: Date.now() };
-      if (data.task) this.continuingTask = { ...data.task, actions: [data.action, ...(data.task.actions || []).slice((data.actionIndex || 0) + 1)] };
+      if (data.task) {
+        const actions = data.task.actions || [];
+        const index = data.actionIndex ?? actions.indexOf(data.action);
+        this.continuingTask = { ...data.task, actions: index >= 0 ? actions.slice(index) : [data.action] };
+      }
       this.resumeExact = false;
       this.persist();
     });
@@ -178,7 +195,9 @@ export class NativeDistribution {
     if (!this.filePath) return this;
     try {
       const data = JSON.parse(await readFile(this.filePath, "utf8"));
-      this.operatorManual = data.operatorManual === true;
+      // A checkpoint from a retired manual session can contain ordinary-looking
+      // move/craft actions. Drop that queue before autonomous planning resumes.
+      if (data.operatorManual === true) return this;
       this.currentPlan = data.currentPlan ? {
         ...data.currentPlan,
         tasks: (data.currentPlan.tasks || []).filter(task => !containsRetiredWork(task))
@@ -201,12 +220,23 @@ export class NativeDistribution {
     return this;
   }
   persist() {
-    if(!this.filePath)return Promise.resolve();
-    const payload=JSON.stringify({version:1,operatorManual:this.operatorManual === true,currentPlan:this.currentPlan,continuingTask:this.continuingTask,continuationProgress:this.continuationProgress,lastFailure:this.lastFailure,resumeExact:this.resumeExact,warningRetryAt:this.warningRetryAt,warningFailureKey:this.warningFailureKey,warningFailureCount:this.warningFailureCount,warningBlocked:this.warningBlocked,updatedAt:Date.now()});
-    this.saving=this.saving.catch(()=>{}).then(async()=>{await mkdir(path.dirname(this.filePath),{recursive:true});const temp=`${this.filePath}.tmp`;await writeFile(temp,payload,"utf8");await rename(temp,this.filePath);});
+    if (!this.filePath) return Promise.resolve();
+    // Capture the event's state now. A queued write may run after another action.
+    const payload = JSON.stringify({
+      version: 1, currentPlan: this.currentPlan, continuingTask: this.continuingTask,
+      continuationProgress: this.continuationProgress, lastFailure: this.lastFailure,
+      resumeExact: this.resumeExact, warningRetryAt: this.warningRetryAt,
+      warningFailureKey: this.warningFailureKey, warningFailureCount: this.warningFailureCount,
+      warningBlocked: this.warningBlocked, updatedAt: Date.now()
+    });
+    this.saving = this.saving.catch(() => {}).then(async () => {
+      await mkdir(path.dirname(this.filePath), { recursive: true });
+      const temporary = this.filePath + ".tmp";
+      await writeFile(temporary, payload, "utf8");
+      await rename(temporary, this.filePath);
+    });
     return this.saving;
   }
-  addDebugHint(text) { const hint = { text: String(text || "").trim(), at: Date.now() };if (!hint.text) return null;this.warningBlocked=null;this.warningFailureCount=0;this.warningFailureKey=null;this.warningRetryAt=0;this.debugHints.push(hint);this.debugHints = this.debugHints.slice(-30);this.events.emit("debug-hint", hint);return hint; }
   replanAfterFailure(failure) {
     const action = failure?.action || {};
     const target = action.params?.target || action.params?.pos;
@@ -384,6 +414,7 @@ export class NativeDistribution {
         await this.persist();
         return plan;
       }
+      if (this.programmaticOnly) return { tasks: [], rationale: "等待新的环境变化以恢复任务", noThink: true };
       if (this.modelBlocked && (this.modelBlocked.code === "llm_budget_exhausted" || Date.now() < this.modelBlocked.retryAt)) {
         return { tasks: [], rationale: this.modelBlocked.message, budgetBlocked: true };
       }
@@ -400,7 +431,7 @@ export class NativeDistribution {
         const inventoryBrief = this.inventoryBrief ? await this.inventoryBrief(snapshot?.inventory) : null;
         const scriptCatalog = { ...SCRIPT_CATALOG };
         if (!this.isChatEnabled()) delete scriptCatalog.chat;
-        const context = buildDistributionContext({ snapshot, strategicPlan, execution, nativeState, queuedTasks, scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress: this.continuationProgress, debugHints: this.debugHints, memory: this.memory.snapshot(), memoryArchive: this.memoryArchive.contextSnapshot(), lastFailure: this.lastFailure, inventoryBrief, progressLedger: this.progressLedger });
+        const context = buildDistributionContext({ snapshot, strategicPlan, execution, nativeState, queuedTasks, scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress: this.continuationProgress, memory: this.memory.snapshot(), memoryArchive: this.memoryArchive.contextSnapshot(), lastFailure: this.lastFailure, inventoryBrief, progressLedger: this.progressLedger });
         inputChars = JSON.stringify({ context, activePlan: compactDistributionPlan(this.currentPlan) }).length;
         this.events.emit("distribution-input", { context, activePlan: compactDistributionPlan(this.currentPlan) });
         if (typeof this.provider?.createAutomationPlan !== "function") throw Object.assign(new Error("Distribution 模型未接入，无法分发自动化任务；请检查模型配置"), { code: "llm_not_configured" });

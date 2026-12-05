@@ -5,7 +5,6 @@ import { RuntimeSupervisor } from "./runtime-supervisor.js";
 const supervisor = new RuntimeSupervisor();
 const server = new DebugServer({
   store: supervisor,
-  onOperator: input => supervisor.call("operator", { input }, 150000),
   host: process.env.DEBUG_UI_HOST || "127.0.0.1",
   port: Number(process.env.DEBUG_UI_PORT || 4173),
   onStart: input => supervisor.start(input),
@@ -14,7 +13,6 @@ const server = new DebugServer({
   onNewSession: input => supervisor.newSession(input),
   onBotReset: () => supervisor.resetAndRestart(),
   onChatToggle: enabled => supervisor.setChatEnabled(enabled),
-  onHint: input => supervisor.call("hint", { input }),
   onReflection: () => supervisor.call("reflection", {}, 180000),
   onSpace: () => supervisor.call("space", {}, 30000)
 });
