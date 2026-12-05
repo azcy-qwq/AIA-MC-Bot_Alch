@@ -99,6 +99,7 @@ class Engine {
   void save(); J snapshot(){return state;} bool protectedAt(P p); bool stand(P p); void safeStand(P p);
   int count(const J& inv,const std::string& item); J tidyMiningInventory(J inv); J maintainMiningTools(J inv); std::string filler(); void equip(std::string item,std::string slot="hand");
   void dig(P p,bool collect=true,bool workarea=false,bool sweep=true); void sweepVisibleOres(P around,std::vector<P>* harvested=nullptr,int limit=128,bool preferIron=false); void place(P p,std::string item); P rawMove(P p,bool requireStand=true,std::optional<P> knownOrigin=std::nullopt);
+  void dig(P p,bool collect,bool workarea,bool sweep,const std::string& expected);
   bool treeSurfaceColumn(P position,int firstOffset);
   bool exploreResourceGround(P origin,std::set<P>& visited,bool surfaceOnly=false);
   J breathe();

@@ -32,7 +32,7 @@ for (const { label, target, gap } of [
     } else if (url === "/dig") {
       assert.deepEqual(body.pos, target);
       assert.equal(mined, false);
-      assert.equal(body.collect, operation === "dig");
+      assert.equal(body.collect, false);
       assert.equal(moves.length, gap ? 1 : 0);
       if (gap) assert.notDeepEqual(pos.map(Math.floor), [0, 64, 0]);
       mined = true;
@@ -45,6 +45,33 @@ for (const { label, target, gap } of [
     const outcome = await bridge.run("mine_vein", { spectatorOperation: operation, dimension: "overworld", target, block }).promise;
     assert.equal(outcome.result.mined, 1);
   } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+for (const roof of ["air", "gravel"]) test("spectator dirt click with " + roof + " overhead never opens an access tunnel", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mc-single-cut-"));
+  const target = [0,78,-1], cuts = [], reads = [];
+  const api = { async request(url, {body = {}}) {
+    if (url === "/status") return {result:{username:"Alch",ready:true,alive:true,dimension:"overworld",pos:[.5,76,-.6],on_ground:true}};
+    if (url === "/get_block") {
+      reads.push(body.pos);
+      const [x,y,z]=body.pos;
+      const name = x===0 && z===-1 && y===79 ? roof : x===0 && z===-1 && y===78 && cuts.length ? "air" : "dirt";
+      return {result:{name,diggable:true}};
+    }
+    if (url === "/dig") { cuts.push(body.pos); return {result:{dug:"dirt"}}; }
+    throw new Error("unexpected " + url);
+  }};
+  const bridge = new NativeBridge({api, executable:process.env.NATIVE_TEST_EXE,stateFile:path.join(dir,"state.json")});
+  try {
+    const job = bridge.run("mine_vein",{spectatorOperation:"dig",dimension:"overworld",target,block:"dirt"});
+    if (roof==="air") assert.equal((await job.promise).result.mined,1);
+    else {
+      const code = await job.promise.then(out=>out.result.code,error=>error.code);
+      assert.equal(code,"falling_block_risk");
+    }
+    assert.deepEqual(cuts,roof==="air" ? [target] : []);
+    assert.equal(reads.length,roof==="air" ? 7 : 6);
+  } finally { bridge.close();await rm(dir,{recursive:true,force:true}); }
 });
 
 test("mine_vein probes six faces and clears a connected same-type vein after reaching its target", async () => {

@@ -517,6 +517,29 @@ J Engine::run(std::string job,const J& p){
     if(message[first]=='/')throw Failure("bad_args","聊天不能以斜线命令开头");
     auto sent=api("chat",{{"message",message}});progress("chat_sent",{{"characters",message.size()}});return sent.value("result",sent);
   }
+  if(job=="mine_vein"&&p.value("spectatorOperation",std::string())=="dig"){
+    const auto live=status(false);
+    if(live.value("username",std::string())!="Alch"||dimension!=p.at("dimension"))
+      throw Failure("dimension_mismatch","Alch 与指令目标不在同一维度");
+    if(live.value("in_water",false)||live.value("submerged",false)||live.value("in_lava",false)||
+       live.value("on_fire",false)||!live.value("on_ground",true))
+      throw Failure("resource_unsafe_position","请先让 Alch 站稳再挖选中的方块");
+    const P target=point(p.at("target"));
+    const std::string expected=p.at("block").get<std::string>();
+    if(expected.empty())throw Failure("bad_args","单块挖掘缺少目标类型");
+    const auto& pos=live.at("pos");
+    const double dx=pos[0].get<double>()-target[0],dy=pos[1].get<double>()-target[1],dz=pos[2].get<double>()-target[2];
+    if(std::hypot(dx,dy,dz)>4.0||std::hypot(dx-.5,dy+live.value("eye_height",1.62)-.5,dz-.5)>4.5)
+      throw Failure("out_of_reach","目标太远，请先指挥 Alch 走近",{{"target",jp(target)}});
+    if(target==add(point(pos),{0,-1,0})&&!floorHarvestStand(target,live))
+      throw Failure("unsafe_navigation","脚下没有安全落点",{{"target",jp(target)}});
+    if(ends(expected,"_ore")||expected=="obsidian")tool(false,expected);
+    // Compatibility recovery may build temporary storage. A single cut must
+    // leave that recovery to a separately requested action.
+    digCompatibilityAttempted=true;
+    dig(target,false,false,false,expected);
+    return {{"mined",1},{"pos",jp(target)}};
+  }
   // Check live status again at execution. A queued resource plan can outlive
   // the dry landing on which Distribution selected it.
   static const std::set<std::string> resourceJobs={
@@ -549,18 +572,8 @@ J Engine::run(std::string job,const J& p){
     if(job=="move_to"&&(op=="walk"||op=="tunnel")){
       navigate(target,op=="tunnel");return {{"reached",true},{"pos",jp(target)}};
     }
-    if(job!="mine_vein"||(op!="dig"&&op!="vein"))throw Failure("bad_args","未知的旁观指令");
+    if(job!="mine_vein"||op!="vein")throw Failure("bad_args","未知的旁观指令");
     const auto expected=p.at("block").get<std::string>();
-    if(op=="dig"){
-      if(name(block(target,true))!=expected)throw Failure("target_changed","目标方块已经变化",{{"pos",jp(target)}});
-      const bool distant=distance(point(live["pos"]),target)>6;
-      if(distant)approach(target,false,false,true);
-      if(ends(expected,"_ore")){harvestOre(target);return {{"mined",1},{"pos",jp(target)}};}
-      if(!floorHarvestStand(target,distant?status():live))approachHarvest(target);
-      if(name(block(target,true))!=expected)throw Failure("target_changed","接近后方块已变化");
-      tool(ends(expected,"_log")||ends(expected,"_stem"),expected);
-      dig(target,true,false,false);return {{"mined",1},{"pos",jp(target)}};
-    }
     if(!ends(expected,"_ore"))throw Failure("bad_args","矿脉起点必须是矿石");
     auto family=[](std::string n){return n.rfind("deepslate_",0)==0?n.substr(10):n;};
     auto& journal=state["spectatorVein"];
