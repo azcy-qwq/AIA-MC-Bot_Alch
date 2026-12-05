@@ -13,9 +13,9 @@ async function scenario(api, run, saved = {}) {
   try { await run(bridge); } finally { bridge.close(); await rm(dir, {recursive:true, force:true}); }
 }
 
-function miningWorld(blockAt, oreList = () => []) {
+function miningWorld(blockAt, oreList = () => [], startPos = [.5, 64, .5]) {
   const removed = new Set(), placed = new Map(), moves = [], digs = [], placements = [];
-  let pos = [.5, 64, .5], diamonds = 0;
+  let pos = startPos, diamonds = 0;
   const key = q => q.join(',');
   const block = q => placed.get(key(q)) || (removed.has(key(q)) ? 'air' : blockAt(q));
   const api = {async request(url, {body = {}} = {}) {
@@ -77,6 +77,54 @@ test('staircase reuses a nearby recorded route in reverse and stops at targetY',
     assert.ok(phases.includes('staircase_reuse'));
     assert.deepEqual(world.pos, [.5, 64, .5]);
     assert.deepEqual(world.digs, []);
+  });
+});
+
+test('staircase reuse follows the requested heading when recorded branches share an entry', async () => {
+  const world = miningWorld(([x, y, z]) => y < 64 + x ? 'stone' : 'air', () => [], [3.5, 67, .5]);
+  const saved = { stairSteps: { overworld: {
+    'intended': { low: [2, 66, 0], high: [3, 67, 0] },
+    'wrong-branch': { low: [3, 66, 1], high: [3, 67, 0] }
+  } } };
+  await scenario(world.api, async bridge => {
+    await bridge.run('staircase_down', { direction: 'x', steps: 1, targetY: 66 }).promise;
+    assert.deepEqual(world.pos, [2.5, 66, .5]);
+    assert.deepEqual(world.digs, []);
+  }, saved);
+});
+
+test('staircase rotates away from water using the actual horizontal heading', async () => {
+  const world = miningWorld(([x, y, z]) => {
+    if (x === 1 && z === 0 && y === 65) return 'water';
+    return y < 64 + x ? 'stone' : 'air';
+  });
+  const phases = [];
+  await scenario(world.api, async bridge => {
+    const out = await bridge.run('staircase_down', { direction: 'x', steps: 1 }, {
+      onProgress: event => phases.push(event.phase)
+    }).promise;
+    assert.equal(world.pos[0], .5);
+    assert.equal(Math.abs(world.pos[2]), 1.5);
+    assert.ok(phases.includes('staircase_down_water_turn'));
+    assert.ok(!world.digs.some(pos => pos.join(',') === '1,65,0'));
+    assert.equal(out.result.warning, undefined);
+  });
+});
+
+test('staircase ascends once before retrying when every downward landing is water', async () => {
+  const world = miningWorld(([x, y, z]) => {
+    if (y === 62 && Math.abs(x) + Math.abs(z) === 1) return 'water';
+    if (y === 64 && Math.abs(x) + Math.abs(z) === 1) return 'stone';
+    return y < 64 + x ? 'stone' : 'air';
+  });
+  const phases = [];
+  await scenario(world.api, async bridge => {
+    await bridge.run('staircase_down', { direction: 'x', steps: 1 }, {
+      onProgress: event => phases.push(event.phase)
+    }).promise;
+    assert.ok(phases.includes('staircase_water_ascend'));
+    assert.deepEqual(world.pos, [.5, 64, 2.5]);
+    assert.ok(!world.digs.some(pos => pos[1] === 62 && Math.abs(pos[0]) + Math.abs(pos[2]) === 1));
   });
 });
 
@@ -488,7 +536,7 @@ test('excavation near liquid keeps its separating block rather than rejecting a 
   const world=miningWorld(([x,y,z])=>x===0&&z===0&&y>=64?'air':x===1&&y===65&&z===2?'lava':'stone');
   await scenario(world.api,async b=>{await b.run('staircase_up',{direction:'x',steps:1}).promise;assert.deepEqual(world.pos,[1.5,65,.5]);assert.ok(!world.digs.some(q=>q.join(',')==='1,65,1'));});
   const blocked=miningWorld(([x,y,z])=>x===0&&z===0&&y>=64?'air':x===1&&y===65&&z===1?'water':'stone');
-  await scenario(blocked.api,async b=>{await assert.rejects(b.run('staircase_up',{direction:'x',steps:1}).promise,e=>e.code==='unsafe_excavation');assert.ok(!blocked.digs.some(q=>q.join(',')==='1,65,0'));});
+  await scenario(blocked.api,async b=>{const phases=[];await b.run('staircase_up',{direction:'x',steps:1},{onProgress:event=>phases.push(event.phase)}).promise;assert.notDeepEqual(blocked.pos,[1.5,65,.5]);assert.ok(phases.includes('staircase_up_water_turn'));assert.ok(!blocked.digs.some(q=>q.join(',')==='1,65,1'));});
 });
 
 test('store without a designated base never uses an incidental chest or creates a new one',async()=>{

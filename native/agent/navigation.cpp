@@ -120,6 +120,7 @@ void Engine::navigate(P goal,bool construct){
 }
 void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget,std::optional<int> targetY,bool reuse){
   if(std::abs(v[0])+std::abs(v[2])!=1||v[1]!=0||steps<1||steps>64)throw Failure("bad_args","阶梯需水平轴方向与1到64级数量");
+  const P requestedDirection=v;
   P feet=point(status()["pos"]);
   if(targetY){
     if(*targetY< -64||*targetY>320)throw Failure("bad_args","targetY 超出主世界高度");
@@ -140,31 +141,59 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
   auto& stepsByDimension=state["stairSteps"][dimension];
   if(!stepsByDimension.is_object())stepsByDimension=J::object();
   if(reuse){
-    std::vector<std::pair<P,P>> entries;
-    for(const auto& edge:stepsByDimension){
-      P low=point(edge.at("low")),high=point(edge.at("high"));
-      if(high[1]-low[1]!=1||std::abs(high[0]-low[0])+std::abs(high[2]-low[2])!=1)continue;
-      P entry=up?low:high,exit=up?high:low;
-      if(entry[1]==feet[1]&&distance(entry,feet)<=12)entries.emplace_back(entry,exit);
-    }
-    std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){return distance(a.first,feet)<distance(b.first,feet);});
-    for(const auto& [entry,exit]:entries){
-      if(!stand(entry)||!stand(exit)||!passable(block(add(entry,{0,2,0})))||!passable(block(add(exit,{0,2,0})))||trialChamberMarker(exit))continue;
-      try{if(feet!=entry)navigate(entry,false);}
-      catch(const Failure& e){
-        if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="no_path"&&e.code!="stalled")throw;
-        if(point(status()["pos"])!=feet)throw;
-        continue;
+    // Reuse a continuous recorded staircase one step at a time. The old
+    // implementation selected one nearby edge, then immediately opened a
+    // fresh stair for the remaining height, which made existing shafts look
+    // disposable. Recursing for a single verified edge keeps all of the
+    // normal safety checks while following the remembered chain.
+    int reused=0;
+    while(reused<steps){
+      std::vector<std::pair<P,P>> entries;
+      for(const auto& edge:stepsByDimension){
+        P low=point(edge.at("low")),high=point(edge.at("high"));
+        if(high[1]-low[1]!=1||std::abs(high[0]-low[0])+std::abs(high[2]-low[2])!=1)continue;
+        P entry=up?low:high,exit=up?high:low;
+        // After the first edge, only continue from the exact previous exit.
+        // A nearby edge at the same height may belong to another staircase
+        // branch and would reverse the heading halfway through a route.
+        const bool continuous = reused > 0 ? entry == feet : distance(entry,feet) <= 12;
+        if(entry[1]==feet[1]&&continuous)entries.emplace_back(entry,exit);
       }
-      feet=entry;
-      v={exit[0]-entry[0],0,exit[2]-entry[2]};
-      progress("staircase_reuse",{{"entry",jp(entry)},{"exit",jp(exit)}});
-      break;
+      std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){
+        const bool aExact=a.first==feet,bExact=b.first==feet;
+        if(aExact!=bExact)return aExact;
+        const int aAlignment=(a.second[0]-a.first[0])*requestedDirection[0]+(a.second[2]-a.first[2])*requestedDirection[2];
+        const int bAlignment=(b.second[0]-b.first[0])*requestedDirection[0]+(b.second[2]-b.first[2])*requestedDirection[2];
+        if(aAlignment!=bAlignment)return aAlignment>bAlignment;
+        return distance(a.first,feet)<distance(b.first,feet);
+      });
+      bool advanced=false;
+      for(const auto& [entry,exit]:entries){
+        if(!stand(entry)||!stand(exit)||!passable(block(add(entry,{0,2,0})))||!passable(block(add(exit,{0,2,0})))||trialChamberMarker(exit))continue;
+        try{if(feet!=entry)navigate(entry,false);}
+        catch(const Failure& e){
+          if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="no_path"&&e.code!="stalled")throw;
+          if(point(status()["pos"])!=feet)throw;
+          continue;
+        }
+        feet=entry;v={exit[0]-entry[0],0,exit[2]-entry[2]};
+        progress("staircase_reuse",{{"entry",jp(entry)},{"exit",jp(exit)}});
+        staircase(up,1,v,material,allowOpenSpace,ironTarget,targetY,false);
+        feet=point(status()["pos"]);reused++;advanced=true;break;
+      }
+      if(!advanced)break;
+      if(targetY&&((up&&feet[1]>=*targetY)||(!up&&feet[1]<=*targetY)))break;
     }
+    steps-=reused;
+    if(steps<=0)return;
   }
   P start=feet;
   int oresCollected=0,backfilled=0,lastScanStep=0;
   const int oreScanStride=3;
+  int waterAscents=0;
+  const auto headingsFor=[&](P heading){
+    return std::array<P,4>{heading,P{-heading[2],0,heading[0]},P{heading[2],0,-heading[0]},P{-heading[0],0,-heading[2]}};
+  };
   const auto scan=[&](P q,std::vector<P>& harvested){
     sweepVisibleOres(q,&harvested,ironTarget>0?2:128,ironTarget>0);
   };
@@ -286,7 +315,44 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     std::vector<P> clear{add(feet,{0,2,0})};for(int dy=2;dy>=0;dy--)clear.push_back(add(next,{0,dy,0}));
     std::vector<P> landing=clear;landing.push_back(ground);observe(landing,true);
-    if(!up&&liquid(block(ground)))throw Failure("unsafe_navigation","下一级落脚点下方有液体，换方向绕行",{{"pos",jp(ground)}});
+    const auto headingCandidates=headingsFor(v);
+    const auto containsLiquid=[&](const std::vector<P>& cells){
+      return std::any_of(cells.begin(),cells.end(),[&](P q){return liquid(block(q));});
+    };
+    const auto touchesLiquid=[&](const std::vector<P>& cells){
+      return containsLiquid(cells)||std::any_of(cells.begin(),cells.end(),[&](P q){
+        return std::any_of(dirs.begin(),dirs.end(),[&](P offset){return liquid(block(add(q,offset)));});
+      });
+    };
+    if(touchesLiquid(clear)||liquid(block(ground))){
+      bool rerouted=false;
+      for(P heading:headingCandidates){
+        P candidate=add(feet,{heading[0],up?1:-1,heading[2]}),candidateGround=add(candidate,{0,-1,0});
+        std::vector<P> candidateClear{add(feet,{0,2,0})};
+        for(int dy=2;dy>=0;dy--)candidateClear.push_back(add(candidate,{0,dy,0}));
+        observe(candidateClear,true);observe({candidateGround},true);
+        if(touchesLiquid(candidateClear)||liquid(block(candidateGround))||!support(block(candidateGround))||trialChamberMarker(candidate))continue;
+        v=heading;next=candidate;ground=candidateGround;clear=std::move(candidateClear);rerouted=true;
+        progress(up?"staircase_up_water_turn":"staircase_down_water_turn",{{"direction",jp(v)}, {"pos",jp(feet)}, {"message","前方遇水，已切换到干燥方向"}});
+        break;
+      }
+      if(!rerouted){
+        if(up||waterAscents>=4)throw Failure("water_blocked","四个方向均被液体阻断，无法继续建立安全阶梯",{{"pos",jp(feet)}, {"direction",jp(v)}});
+        bool climbed=false;P retryDirection=v;
+        for(P heading:{headingCandidates[1],headingCandidates[2],headingCandidates[3]}){
+          try{
+            staircase(true,1,heading,material,allowOpenSpace,0,std::nullopt,false);
+            climbed=true;retryDirection=heading;break;
+          }catch(const Failure& e){
+            if(e.code!="unsafe_navigation"&&e.code!="unsafe_excavation"&&e.code!="water_blocked"&&e.code!="natural_ascent_blocked"&&e.code!="open_space_ahead"&&e.code!="path_not_found"&&e.code!="navigation_failed")throw;
+          }
+        }
+        if(!climbed)throw Failure("water_blocked","四个方向均被液体阻断，且无法安全上行换向",{{"pos",jp(feet)}, {"direction",jp(v)}});
+        waterAscents++;feet=point(status()["pos"]);start=feet;v=retryDirection;bypassedRoof=false;
+        progress("staircase_water_ascend",{{"pos",jp(feet)}, {"direction",jp(v)}, {"message","四向遇水，先上行再换向重试"}});
+        continue;
+      }
+    }
     if(!up&&std::any_of(clear.begin(),clear.end(),[&](P q){const auto n=name(block(q));return ends(n,"_ore")||n=="obsidian";})){
       const auto currentInventory=inventory();
       bool hasPickaxe=false;
