@@ -7,7 +7,7 @@ J Engine::survive(const J& p){
   const auto recoveryHealth=[&](const J& current){
     return std::max(10.0,0.4*std::max(observedPeak,current.value("max_health",20.0)));
   };
-  const bool protect=lowHealth||std::set<std::string>{"surrounded","damage_pressure","armor_risk","ranged_pressure","creeper","ineffective_combat"}.count(kind);
+  const bool protect=lowHealth||std::set<std::string>{"surrounded","damage_pressure","armor_risk","ranged_pressure","creeper","ineffective_combat","blocked_threat"}.count(kind);
   if(protect){
     const auto sealedAt=[&](P feet){for(P dir:dirs){P wall=add(feet,dir);for(int y=0;y<=2;y++)if(!support(block(add(wall,{0,y,0}),true)))return false;}return support(block(add(feet,{0,2,0}),true));};
     if(shield)equip("shield","off-hand");
@@ -75,10 +75,11 @@ J Engine::survive(const J& p){
     int lastRecoveryFood=-1;
     long long lastHealingAt=0;
     const long long protectionStarted=clockms();
+    int defenseTarget=-1;
     while(true){
       s=status(false);if(s.value("in_water",false)||s.value("submerged",false)){reachShore();continue;}if(s.value("in_lava",false))return survive({{"kind","lava"},{"combatAttempted",true}});
       inv=inventory();shield=count(inv,"shield")>0;if(shield)equip("shield","off-hand");
-      if(lowHealth&&s.value("health",20.0)<recoveryHealth(s)&&s.value("food",20)<18&&clockms()-protectionStarted>=12000){
+      if(lowHealth&&s.value("health",20.0)>5.0&&s.value("health",20.0)<recoveryHealth(s)&&s.value("food",20)<18&&clockms()-protectionStarted>=12000){
         state["combat"]["healingDeferred"]={{"health",s.value("health",20.0)},{"food",s.value("food",20)},{"dimension",dimension}};
         protection["active"]=false;protection["lastPos"]=s["pos"];save();
         if(shield)api("posture",{{"shield",true}});else api("posture",J::object());
@@ -87,7 +88,7 @@ J Engine::survive(const J& p){
       }
       auto entities=api("getEntities",{{"radius",16},{"types",J::array({"hostile"})}}).value("entities",J::array());J threats=J::array();double nearest=999;J closest;
       // Occlusion after sealing a pocket is not evidence that enemies left.
-      for(auto e:entities){if(!e.contains("pos"))continue;auto n=name(e);bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));if(neutral&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false)&&e.value("id",-2)!=p.value("entity_id",-1))continue;double d=0;for(int i=0;i<3;i++)d+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);d=std::sqrt(d);double safe=std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(n)?14:(lowHealth?10:8);if(d<safe){threats.push_back(e);if(d<nearest){nearest=d;closest=e;}}}
+      for(auto e:entities){if(!e.contains("pos")||e.value("id",-1)<0||(e.contains("health")&&e["health"].is_number()&&e["health"]<=0))continue;auto n=name(e);bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));if(neutral&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false)&&e.value("id",-2)!=p.value("entity_id",-1))continue;double d=0;for(int i=0;i<3;i++)d+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);d=std::sqrt(d);double safe=std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(n)?14:(lowHealth?10:8);if(d<safe){threats.push_back(e);if(d<nearest||(d==nearest&&e.value("id",-1)<closest.value("id",-1))){nearest=d;closest=e;}}}
       if(threats.empty()){
         bool deferHealing=false;
         if(lowHealth&&s.value("health",20.0)<recoveryHealth(s)){
@@ -181,6 +182,33 @@ J Engine::survive(const J& p){
         s=status(false);if(shield)api("posture",{{"shield",true}});if(point(s["pos"])!=feet){moves++;moved=true;holding=false;protection["lastPos"]=s["pos"];save();progress("protection_retreat",{{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"threats",threats.size()}});break;}blocked.insert({feet,q});
       }
       if(moved)continue;
+      if(closest.is_object()){
+        J target=closest;
+        if(s.value("health",20.0)>5.0){
+          for(const auto& e:threats)if(e.value("id",-1)==defenseTarget){target=e;break;}
+          defenseTarget=target.at("id").get<int>();
+        }else defenseTarget=-1;
+        const double dx=target["pos"][0].get<double>()-s["pos"][0].get<double>();
+        const double dz=target["pos"][2].get<double>()-s["pos"][2].get<double>();
+        const double d=std::hypot(dx,dz);
+        if(s.value("health",20.0)<=5.0){
+          const double awayYaw=std::atan2(dx,dz);
+          api("posture",J::object());
+          api("control",{{"forward",true},{"sprint",true},{"jump",true},{"yaw",awayYaw},{"ms",180},{"stop_on",J::array({"death"})}});
+        }else if(name(target)!="creeper"){
+          auto attack=attackEntity(target);
+          if(attack.value("stopReason",std::string())=="attack_timeout"){
+            protection["lastPos"]=s["pos"];save();
+            return {{"protected",false},{"stopReason","protection_unresolved"},{"kind",kind},{"moves",moves},{"attack",attack}};
+          }
+        }
+        s=status(false);
+        if(s.value("health",20.0)<=5.0&&s.value("on_ground",false))api("posture",{{"shield",shield}});
+        progress(s.value("health",20.0)<=5.0?"protection_flee_no_route":"protection_fight_no_route",{{"kind",kind},{"entityId",target.value("id",-1)},{"distance",d},{"health",s.value("health",0.0)}});
+        holding=false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        continue;
+      }
       // An enclosed pocket can be sealed without leaving the current cell.
       // Never excavate a shelter while being surrounded or consume valuables.
       sealPocket(feet,false);

@@ -74,7 +74,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         const snapshot = nextTask ? worldModel.latest : await worldModel.refresh({ force: true });
         plan = await distribution.replan(snapshot, { strategicPlan: strategy.currentPlan, execution, queuedTasks: execution.queuedTasks, nativeState: executor.nativeState, nextTask, repair });
       }
-      catch { return null; }
+      catch (error) {
+        eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } });
+        return null;
+      }
       if (stopped || !active) return null;
       if (epoch !== distributionFailureEpoch) {
         eventBus.emit("distribution-plan-discarded", { planIds: [plan?.planId], reason: "请求期间发生失败、危险或人工提示，旧预测已作废" });
@@ -208,7 +211,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     } else if (event.type === "hurt" && !tacBusy) {
       const status = worldModel.latest.status, attacker = event.source_entity?.id || event.likely_attacker?.id || event.likely_attacker?.entity_id;
       const entity = worldModel.latest.entities?.find(e => e.id === attacker);
-      if (entity && status && Math.hypot(...status.pos.map((n, i) => n - entity.pos[i])) <= 4) onTac({ urgent: true, kind: "combat", params: { entity_id: entity.id, confirmed_attacker: true } });
+      if (entity && status && status.health <= 5 && Math.hypot(...status.pos.map((n, i) => n - entity.pos[i])) <= 4) onTac({ urgent: true, kind: "low_health", params: { kind: "low_health", entity_id: entity.id, confirmed_attacker: true } });
     }
   });
   const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped&&!deathEvent&&!deathRecovery,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
