@@ -152,12 +152,23 @@ static std::set<P> scanOpenFaces(Engine& engine,const std::vector<P>& passage,P 
   faceProbes(probes,passage);
   engine.observe(probes,true);
   std::set<P> ores;
+  std::set<P> slots;
   for(P p:passage){
     if(!passable(engine.block(p)))continue;
     for(P d:{dirs[0],dirs[1],dirs[2],dirs[3],P{0,1,0},P{0,-1,0}}){
       P neighbor=add(p,d);
       if(ends(name(engine.block(neighbor)),"_ore"))ores.insert(neighbor);
+      if(neighbor[1]==p[1]&&air(engine.block(neighbor))&&
+         std::find(passage.begin(),passage.end(),neighbor)==passage.end()&&
+         !engine.recordedPassage(neighbor))slots.insert(neighbor);
     }
+  }
+  // Look one face into new side openings, without a radius scan per tunnel block.
+  if(!slots.empty()){
+    std::vector<P> faces;
+    faceProbes(faces,std::vector<P>(slots.begin(),slots.end()));
+    engine.observe(faces);
+    for(P q:faces)if(ends(name(engine.block(q)),"_ore"))ores.insert(q);
   }
   if(!ores.empty())engine.progress("exposed_ores_found",{{"checkpoint",jp(checkpoint)},{"ores",ores}});
   return ores;

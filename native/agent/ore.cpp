@@ -67,6 +67,22 @@ bool Engine::harvestOre(P ore){
       const auto current=firstAttempt?first:status();
       firstAttempt=false;
       const auto pos=current.at("pos");
+      const P feetNow=point(pos);
+      if(!triedFloor&&!scaffold&&current.value("on_ground",true)&&ore[1]==feetNow[1]-1&&
+         std::abs(ore[0]-feetNow[0])+std::abs(ore[2]-feetNow[2])==1){
+        const P opening=add(ore,{0,1,0}),ceiling=add(opening,{0,1,0});
+        observe({opening,ceiling},true);
+        // A close floor vein can be visible through a one-high slot even though
+        // the approach planner cannot stand there. Open it from the current ledge.
+        for(P q:{ceiling,opening}){
+          const auto b=block(q);
+          if(air(b))continue;
+          if(!terrain(b)||important(b)||falling(b)||protectedAt(q)||ends(name(b),"_ore")||!b.value("diggable",true))break;
+          tool(false,oreName);
+          dig(q,false,false,false);
+          ++cuts;
+        }
+      }
       auto floorCut=triedFloor||scaffold?std::nullopt:floorHarvestStand(ore,current);
       const P standAt=floorCut.value_or(point(pos));
       bool overhead=false;

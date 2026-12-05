@@ -14,6 +14,10 @@ async function scenario(options, run) {
     if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, dimension: "overworld", pos: world.pos, yaw: 0, held: { name: world.held, count: 1, slot: 36 } } };
     if (url === "/inventory") return { ok: true, result: { items: Object.entries(counts).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, ...(name === "iron_pickaxe" ? { durability_used: options.ironUsed ?? 0 } : name === "diamond_pickaxe" ? { durability_used: options.diamondUsed ?? 0 } : {}) })), armor: options.armor || {}, empty_slots: world.empty } };
     if (url === "/get_block") {
+      if (options.lowPocket && !world.dug.has(key(body.pos))) {
+        if (key(body.pos) === "1,64,1") return {ok:true,result:{name:"air"}};
+        if (key(body.pos) === "1,63,1") return {ok:true,result:{name:"deepslate_diamond_ore",diggable:true}};
+      }
       if (options.unloadedBench && key(body.pos) === "-2,64,0") return { ok: false, error: { code: "not_loaded", message: "chunk not loaded" } };
       return { ok: true, result: { name: options.supply && key(body.pos) === "-1,64,0" ? "crafting_table" : world.dug.has(key(body.pos)) || body.pos[2] === 0 && body.pos[0] <= 0 && body.pos[0] >= (options.noDisposal ? 0 : -8) && body.pos[1] >= 64 ? "air" : options.diamond && key(body.pos) === "1,64,0" ? "deepslate_diamond_ore" : "deepslate", diggable: true } };
     }
@@ -36,6 +40,11 @@ async function scenario(options, run) {
     if (url === "/drop") { world.drops.push(body); if (options.applyDrop !== false) { counts[body.item] -= body.count; world.empty = 6; world.droppedEntities.push({ ...body, pos: [...world.pos], collected: false }); } return { ok: true, result: {} }; }
     if (url === "/equip") { world.equips.push(body); world.held = body.item; return { ok: true, result: {} }; }
     if (url === "/dig") {
+      if (options.lowPocket && key(body.pos) === "1,63,1") {
+        assert.equal(world.held,"iron_pickaxe");
+        assert.ok(world.dug.has("1,65,1"));
+        counts.diamond++;
+      }
       if (options.autoTool) world.held = "iron_pickaxe";
       if (body.collect) for (const item of world.droppedEntities) if (!item.collected && Math.hypot(...item.pos.map((p, i) => p - body.pos[i])) <= 4) { counts[item.item] += item.count; item.collected = true; world.empty = 0; }
       world.dug.add(key(body.pos)); world.digs.push({ ...body, held: world.held });
@@ -51,6 +60,16 @@ async function scenario(options, run) {
   try { const out = await bridge.run("fishbone_mine", { laneId: "kept-lane", direction: "x", length: 1 }, { onProgress: p => world.progress.push(p) }).promise; await run(out, world, counts); }
   finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
 }
+
+test("fishbone discovers and harvests a diamond below a one-high connected side slot", async () => {
+  await scenario({empty:20,lowPocket:true},(out,world,counts)=>{
+    assert.equal(out.result.stopReason,"lane_complete");
+    assert.deepEqual(world.pos,[1.5,64,.5]);
+    assert.ok(world.dug.has("1,63,1"));
+    assert.equal(counts.diamond,3);
+    assert.ok(world.progress.some(p=>p.phase==="incidental_ore" && p.collected));
+  });
+});
 
 test("full fishbone inventory frees rubble, retains 64 building blocks and continues the same lane", async () => {
   await scenario({ diamond: true }, (out, world, counts) => {
